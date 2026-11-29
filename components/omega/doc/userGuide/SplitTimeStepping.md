@@ -64,7 +64,7 @@ required whenever one of the two steppers is selected. Within it, only
 | Configuration name | Description | Default |
 | ------------------ | ----------- | ------- |
 | BtrTimeStepper | scheme for the barotropic mode: `Explicit` (subcycled), `Implicit` (one step per time step) or `Predictor-Corrector` (the same as `Explicit` with `ExplicitMethod: ForwardBackward`) | Predictor-Corrector |
-| BtrTimeStep | barotropic time step of the explicit schemes, in the same format as `TimeStep`; must be positive and shorter than it; ignored by `Implicit` | required for `Explicit` |
+| BtrTimeStep | barotropic time step of the explicit schemes, in the same format as `TimeStep`; must be positive and shorter than it; ignored by `Implicit` | required for `Explicit` and `Predictor-Corrector` |
 | Barotropic | subgroup of barotropic scheme options, described below | defaults below |
 | NTimeStepIteration | positive integer number of predictor-corrector iterations per time step | 2 |
 | NBclCoriolisIteration | positive integer number of Coriolis iterations in the baroclinic velocity update; forced to 1 for `UnsplitRK2` | 2 |
@@ -78,16 +78,36 @@ The `Barotropic` subgroup chooses the barotropic scheme:
 | Theta | `Implicit` only: weight of the new time level, between 0.5 (Crank-Nicolson) and 1 (backward Euler) | 0.5 |
 | LinearSolver | `Implicit` only: SUNDIALS Krylov solver for the pseudo-thickness equation, `PCG` or `BiCGStab` | PCG |
 | Preconditioner | `Implicit` only: `None` or `Jacobi` | Jacobi |
-| RelTolerance | `Implicit` only: solver tolerance on the residual 2-norm, relative to the right-hand side | 1.0e-10 |
-| AbsTolerance | `Implicit` only: absolute solver tolerance added to the relative one | 0.0 |
+| RelTolerance | `Implicit` only: solver tolerance on the residual 2-norm, relative to the residual of the initial guess (the pseudo thickness at the start of the step) | 1.0e-10 |
+| AbsTolerance | `Implicit` only: absolute tolerance added to the relative one, on the global 2-norm of the residual of the cell-area-weighted equation, in Pa m^2 | 0.0 |
 | MaxIterations | `Implicit` only: maximum number of solver iterations | 1000 |
 
 With `Implicit`, the pseudo thickness (barotropic pressure anomaly) is solved
 implicitly over one baroclinic time step and the barotropic velocity is then
 computed explicitly from its new value; mass is conserved independently of the
-solver tolerance. The explicit `RK2` method is weakly unstable for gravity
+solver tolerance. The run stops with an error if the solver fails without
+reducing the residual, and a warning is printed if it reduces the residual
+without reaching the tolerance in `MaxIterations` iterations. The explicit `RK2` method is weakly unstable for gravity
 waves, since two-stage Runge-Kutta methods do not contain the imaginary axis in
 their stability region; `RK3` and `RK4` are stable for them.
+
+When choosing an explicit method, note that each barotropic step of an
+`s`-stage SUNDIALS method takes `s` tendency evaluations and `s` halo exchanges
+of `ubar` and `B'`, against two evaluations (predictor and corrector) and one
+exchange for `ForwardBackward`. For the same `BtrTimeStep`,
+`RK3` and `RK4` therefore cost about 1.5 and 2 times as much as
+`ForwardBackward`; `RK4` tolerates a longer `BtrTimeStep` than `RK3`, since its
+stability interval on the imaginary axis is 2.83 against 1.73 (in units of
+the gravity-wave frequency times the step).
+
+The `Implicit` stepper treats the barotropic Coriolis term explicitly, with the
+average of the velocities at the start of the step and from the previous
+time-step iteration. With the default `NTimeStepIteration: 2` this is the
+explicit trapezoidal rule, which amplifies inertial oscillations by about
+`(f dt)^4/8` per step (`f` the Coriolis parameter, `dt` the time step); with
+`NTimeStepIteration: 1` it is forward Euler, which amplifies them by about
+`(f dt)^2/2` per step, and a warning is printed. Each additional iteration
+brings the Coriolis term closer to the implicit trapezoidal rule.
 
 `BtrTimeStepper` and `BtrTimeStep` are ignored by `UnsplitRK2`, which also
 always uses a single Coriolis iteration. If `NBclCoriolisIteration` is

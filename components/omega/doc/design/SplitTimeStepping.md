@@ -1302,18 +1302,14 @@ other time steppers are unaffected.
 - `SplitExplicitConfig`: Holds split-explicit configuration, including
   barotropic stepper selection, subcycle count, time-step iteration count,
   Coriolis iteration count, and `SplitFactor`.
-- `SplitExplicitScratch`: Holds temporary arrays for barotropic subcycling and
-  baroclinic updates:
-  - `NormalBarotropicVelocitySubcycle{Cur,Pre,Cor}` and
-    `BarotropicPressureAnomalySubcycle{Cur,Pre,Cor}`, the three subcycle work arrays
-    per field described in Section 3.2.3.
+- `SplitExplicitScratch`: Holds temporary arrays for the baroclinic updates and
+  the arrays passed between the stages (the barotropic subcycle work arrays and
+  the column flux thickness are owned by the barotropic steppers):
   - `BarotropicPressure`, the diagnostic $B$ formed at initialization.
   - `BarotropicForcing`, the $\overline G$ produced by Stage 1 and consumed by
     Stage 2.
   - `BarotropicFlux`, the time-averaged pressure transport
     $\overline F^{\mathrm{bt}}$ produced by Stage 2.
-  - `BaroclinicPseudoThicknessEdge`, the column sum of flux pseudo thickness on
-    edges used by ${\cal P}_e$.
   - `BaseVelocityTend`, the saved non-Coriolis baroclinic velocity tendency.
   - `NormalTransportVelocity`, the corrected transport velocity
     ${\bf u}^{\mathrm{tr}}$ used by Stage 3.
@@ -1456,8 +1452,8 @@ void SplitExplicitRK2Stepper::doStep(OceanState *State,
 ```
 
 The stepper also implements `finalizeInit`, which validates the tendency, mesh,
-vertical coordinate, and halo pointers, allocates the scratch arrays, and binds
-the barotropic stage callback for the configured `BtrTimeStepper`.
+vertical coordinate, and halo pointers, allocates the scratch arrays, and creates
+the barotropic stepper for the configured `BtrTimeStepper`.
 
 #### 4.2.1 Initialization
 
@@ -1514,13 +1510,13 @@ stage 1, only the updated baroclinic velocity halo is exchanged.
 #### 4.2.3 Stage 2: barotropic subcycling
 
 Stage 2 advances the barotropic velocity and barotropic pressure anomaly using
-the configured barotropic stepper.  The RK2 stepper delegates this work through
-a generic barotropic-stage callback so that additional barotropic algorithms can
-be added without complicating the RK2 stage logic.
+the configured barotropic stepper.  The RK2 stepper delegates this work to a
+`BarotropicStepper` object so that additional barotropic algorithms can be added
+without complicating the RK2 stage logic.
 
-For `SplitExplicitRK2`, the barotropic stage is active and currently uses the
-predictor-corrector barotropic stepper.  For unsplit stepping, `SplitFactor` is
-zero and stage 2 is skipped. The predictor-corrector implementation owns three
+For `SplitExplicitRK2`, the barotropic stage is active and uses the stepper
+selected by `BtrTimeStepper`.  For unsplit stepping, `SplitFactor` is zero and
+stage 2 is skipped. The predictor-corrector implementation owns three
 work arrays (`Cur`, `Pre`, and `Cor`) for both barotropic velocity and pressure
 anomaly. It exchanges the `Cur` work arrays once per subcycle step, evaluates the
 remaining kernels over progressively smaller halo ranges so that no further halo
@@ -1528,14 +1524,12 @@ exchange is needed within a subcycle step, accumulates the corrected velocity an
 the pressure transport, and exchanges the resulting time-averaged fields after
 the last subcycle step.
 
-The callback signature takes only the state, the two time levels, the stage
-time, and the stage time step; the barotropic stepper reaches everything else it
-needs, including the scratch arrays, the configuration, the mesh, the halo, the
-vertical coordinate, and the equation of state, through the arguments the RK2
-stepper binds into the lambda. The barotropic steppers derive from `BarotropicStepper`, whose `advance` takes
-every input (start state, flux-thickness reference, provisional velocity,
-forcing, window and substeps) and output (velocity, pressure anomaly,
-time-averaged flux) as arguments, so the same steppers can also be called by
+The barotropic steppers derive from `BarotropicStepper`, whose `advance` takes
+the start state, flux-thickness reference, provisional velocity, forcing,
+window and substeps, and returns the velocity, pressure anomaly and
+time-averaged flux, as arguments; the column flux thickness, the depth-mean
+specific volume and the Coriolis parameter come from the auxiliary state, the
+equation of state and the mesh, so the same steppers can also be called by
 other baroclinic steppers. `BarotropicStepper::create` builds the stepper chosen
 by `BtrTimeStepper`. The explicit SUNDIALS stepper integrates the flux and the
 velocity in time as extra ODE components, so that the averaged flux reproduces

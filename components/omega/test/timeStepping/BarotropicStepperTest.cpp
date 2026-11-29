@@ -66,6 +66,7 @@ constexpr Real BumpRadius    = 1.0e6;  // e-folding radius of the bump [m]
 constexpr Real ForcingValue  = 1.0e-6; // barotropic forcing [m/s^2]
 constexpr Real TestWindow    = 1920.;  // window of the tests [s]
 constexpr Real ReferenceStep = 7.5;    // step of the RK4 reference [s]
+constexpr Real RestPressure  = 123.;   // uniform B' of the state at rest [Pa]
 constexpr Real RhoGravity    = RhoSw * Gravity;
 
 // Inputs and outputs of one barotropic advance
@@ -98,7 +99,7 @@ void setInitialState(BtrArrays &A, bool Rest) {
 
    Array1DReal PressStart = A.PressStart;
    if (Rest) {
-      deepCopy(PressStart, 123._Real);
+      deepCopy(PressStart, RestPressure);
       deepCopy(A.Forcing, 0._Real);
    } else {
       // Bump centered at 30N, 60E
@@ -276,7 +277,7 @@ BarotropicStepperConfig implicitConfig(BarotropicLinearSolver Solver,
    Cfg.Method         = BarotropicMethod::SundialsImplicit;
    Cfg.LinearSolver   = Solver;
    Cfg.Preconditioner = Prec;
-   Cfg.RelTolerance   = 1.e-13;
+   Cfg.RelTolerance   = 1.e-11;
    Cfg.MaxIterations  = 2000;
    return Cfg;
 }
@@ -411,7 +412,7 @@ int testRest(BarotropicStepper &Stepper, const std::string &Name,
    const Real VelMax   = maxAbs(A.Vel, Mesh->NEdgesOwned);
    const Real FluxMax  = maxAbs(A.Flux, Mesh->NEdgesOwned);
    const Real PressErr = maxAbsDiff(A.Press, A.PressStart, Mesh->NCellsOwned);
-   if (VelMax > 0 || FluxMax > 0 || PressErr > 1.e-12 * 123.) {
+   if (VelMax > 0 || FluxMax > 0 || PressErr > 1.e-12 * RestPressure) {
       LOG_ERROR("BarotropicStepperTest: {} does not keep a state at rest: "
                 "max |ubar| {}, max |flux| {}, max |dB'| {}",
                 Name, VelMax, FluxMax, PressErr);
@@ -463,13 +464,34 @@ int testConservation(BarotropicStepper &Stepper, const std::string &Name,
 }
 
 //------------------------------------------------------------------------------
-// Convergence of B' at the end of the window to the RK4 reference
+// Convergence rate of a sequence of errors, checked against ExpectedOrder
+int checkRate(const std::string &Name, const std::string &Field,
+              const std::vector<Real> &Steps, const std::vector<Real> &Errors,
+              Real ExpectedOrder, Real Tol, bool AtLeast) {
+   const Real Rate = std::log2(Errors[Errors.size() - 2] / Errors.back());
+   const bool Pass = AtLeast ? Rate > ExpectedOrder - Tol
+                             : std::abs(Rate - ExpectedOrder) < Tol;
+   std::string ErrStr;
+   for (size_t I = 0; I < Steps.size(); ++I)
+      ErrStr += fmt::format(" dt={} s: {:.3e}", Steps[I], Errors[I]);
+   LOG_INFO("BarotropicStepperTest: {} {} errors{}; rate {:.3f} (expected "
+            "{}{}) {}",
+            Name, Field, ErrStr, Rate, AtLeast ? ">= " : "", ExpectedOrder,
+            Pass ? "PASS" : "FAIL");
+   if (!Pass)
+      LOG_ERROR("BarotropicStepperTest: {} {} converges at rate {:.3f}", Name,
+                Field, Rate);
+   return Pass ? 0 : 1;
+}
+
+// Convergence of B' at the end of the window to the RK4 reference, and for
+// the explicit steppers of the window-averaged velocity as well
 int testConvergence(BarotropicStepper &Stepper, const std::string &Name,
                     bool Implicit, const std::vector<Real> &Steps,
-                    const Array1DReal &Reference, Real ExpectedOrder, Real Tol,
-                    bool AtLeast) {
+                    const Array1DReal &Reference, const Array1DReal &VelRef,
+                    Real ExpectedOrder, Real Tol, bool AtLeast) {
    const auto *Mesh = HorzMesh::getDefault();
-   std::vector<Real> Errors;
+   std::vector<Real> Errors, VelErrors;
    for (Real Step : Steps) {
       BtrArrays A = makeArrays("Conv" + Name);
       setInitialState(A, false);
@@ -479,20 +501,68 @@ int testConvergence(BarotropicStepper &Stepper, const std::string &Name,
       else
          advanceOnce(Stepper, A, TestWindow, N);
       Errors.push_back(maxAbsDiff(A.Press, Reference, Mesh->NCellsOwned));
+      VelErrors.push_back(maxAbsDiff(A.Vel, VelRef, Mesh->NEdgesOwned));
    }
-   const Real Rate = std::log2(Errors[Errors.size() - 2] / Errors.back());
-   const bool Pass = AtLeast ? Rate > ExpectedOrder - Tol
-                             : std::abs(Rate - ExpectedOrder) < Tol;
-   std::string ErrStr;
-   for (size_t I = 0; I < Steps.size(); ++I)
-      ErrStr += fmt::format(" dt={} s: {:.3e}", Steps[I], Errors[I]);
-   LOG_INFO("BarotropicStepperTest: {} errors{}; rate {:.3f} (expected {}{}) "
-            "{}",
-            Name, ErrStr, Rate, AtLeast ? ">= " : "", ExpectedOrder,
-            Pass ? "PASS" : "FAIL");
+   int Err = checkRate(Name, "B'", Steps, Errors, ExpectedOrder, Tol, AtLeast);
+   // The implicit stepper returns the end velocity, the reference the average
+   if (!Implicit)
+      Err += checkRate(Name, "mean velocity", Steps, VelErrors, ExpectedOrder,
+                       Tol, AtLeast);
+   return Err;
+}
+
+//------------------------------------------------------------------------------
+// The outputs may alias VelRef and PressRef, as in SplitExplicitRK2: the
+// result must be the same as with separate output arrays
+int testAliasing(BarotropicStepper &Stepper, const std::string &Name,
+                 bool Implicit) {
+   const auto *Mesh = HorzMesh::getDefault();
+   const I4 N       = Implicit ? 1 : 32;
+   BtrArrays A      = makeArrays("Alias" + Name);
+   setInitialState(A, false);
+
+   // A nonzero provisional velocity, from one advance of the initial state
+   advanceOnce(Stepper, A, TestWindow, N);
+   deepCopy(A.VelRef, A.Vel);
+
+   // Separate outputs
+   advanceOnce(Stepper, A, TestWindow, N);
+
+   // Outputs aliasing the provisional velocity and the reference pressure
+   Array1DReal VelAlias("AliasVel" + Name, Mesh->NEdgesSize);
+   Array1DReal PressAlias("AliasPress" + Name, Mesh->NCellsSize);
+   Array1DReal FluxAlias("AliasFlux" + Name, Mesh->NEdgesSize);
+   deepCopy(VelAlias, A.VelRef);
+   deepCopy(PressAlias, A.PressRef);
+   BarotropicInput In;
+   In.VelStart   = A.VelStart;
+   In.PressStart = A.PressStart;
+   In.PressRef   = PressAlias;
+   In.VelRef     = VelAlias;
+   In.Forcing    = A.Forcing;
+   In.Window     = TestWindow;
+   In.NSubsteps  = N;
+   BarotropicOutput Out;
+   Out.Vel     = VelAlias;
+   Out.Press   = PressAlias;
+   Out.FluxAvg = FluxAlias;
+   Stepper.advance(In, Out);
+
+   const Real VelDiff = maxAbsDiff(VelAlias, A.Vel, Mesh->NEdgesOwned) /
+                        maxAbs(A.Vel, Mesh->NEdgesOwned);
+   const Real PressDiff = maxAbsDiff(PressAlias, A.Press, Mesh->NCellsOwned) /
+                          maxAbsDiff(A.Press, A.PressStart, Mesh->NCellsOwned);
+   const Real FluxDiff = maxAbsDiff(FluxAlias, A.Flux, Mesh->NEdgesOwned) /
+                         maxAbs(A.Flux, Mesh->NEdgesOwned);
+   const bool Pass =
+       VelDiff <= 1.e-13 && PressDiff <= 1.e-13 && FluxDiff <= 1.e-13;
+   LOG_INFO("BarotropicStepperTest: {} aliased outputs: relative differences "
+            "ubar {:.3e}, B' {:.3e}, flux {:.3e} {}",
+            Name, VelDiff, PressDiff, FluxDiff, Pass ? "PASS" : "FAIL");
    if (!Pass)
-      LOG_ERROR("BarotropicStepperTest: {} converges at rate {:.3f}", Name,
-                Rate);
+      LOG_ERROR("BarotropicStepperTest: {} gives a different result with "
+                "aliased outputs",
+                Name);
    return Pass ? 0 : 1;
 }
 
@@ -578,6 +648,7 @@ int runBarotropicTests() {
    // RK4 reference for the convergence tests
    const auto *Mesh = HorzMesh::getDefault();
    Array1DReal Reference("BtrReference", Mesh->NCellsSize);
+   Array1DReal ReferenceVel("BtrReferenceVel", Mesh->NEdgesSize);
    {
       auto Ref    = makeStepper(explicitConfig("RK4"), "BtrTestRK4Ref");
       BtrArrays A = makeArrays("Reference");
@@ -585,6 +656,7 @@ int runBarotropicTests() {
       advanceOnce(*Ref, A, TestWindow,
                   static_cast<I4>(std::lround(TestWindow / ReferenceStep)));
       deepCopy(Reference, A.Press);
+      deepCopy(ReferenceVel, A.Vel);
    }
 
    struct ExplicitCase {
@@ -605,7 +677,8 @@ int runBarotropicTests() {
       Err += testRest(*Stepper, C.Method, false);
       Err += testConservation(*Stepper, C.Method, false, C.CheckFlux);
       Err += testConvergence(*Stepper, C.Method, false, {120., 60.}, Reference,
-                             C.Order, C.Tol, C.AtLeast);
+                             ReferenceVel, C.Order, C.Tol, C.AtLeast);
+      Err += testAliasing(*Stepper, C.Method, false);
    }
 
    {
@@ -615,7 +688,20 @@ int runBarotropicTests() {
       Err += testRest(*Stepper, "CrankNicolson", true);
       Err += testConservation(*Stepper, "CrankNicolson", true, true);
       Err += testConvergence(*Stepper, "CrankNicolson", true, {240., 120.},
-                             Reference, 2., 0.3, false);
+                             Reference, ReferenceVel, 2., 0.3, false);
+      Err += testAliasing(*Stepper, "CrankNicolson", true);
+   }
+
+   {
+      // Backward Euler: the theta method with Theta = 1 is first order
+      auto Cfg     = implicitConfig(BarotropicLinearSolver::PCG,
+                                    BarotropicPreconditioner::Jacobi);
+      Cfg.Theta    = 1._Real;
+      auto Stepper = makeStepper(Cfg, "BtrTestBE");
+      Err += testRest(*Stepper, "BackwardEuler", true);
+      Err += testConservation(*Stepper, "BackwardEuler", true, true);
+      Err += testConvergence(*Stepper, "BackwardEuler", true, {240., 120.},
+                             Reference, ReferenceVel, 1., 0.3, false);
    }
 
    Err += testSolvers();

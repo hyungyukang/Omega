@@ -46,6 +46,12 @@ class SundialsBarotropicExplicitStepper : public BarotropicStepper {
 
    ~SundialsBarotropicExplicitStepper() override;
 
+   // The stepper owns SUNDIALS objects, which must not be freed twice
+   SundialsBarotropicExplicitStepper(
+       const SundialsBarotropicExplicitStepper &) = delete;
+   SundialsBarotropicExplicitStepper &
+   operator=(const SundialsBarotropicExplicitStepper &) = delete;
+
    /// Integrates the barotropic system over the window of In
    void advance(const BarotropicInput &In,  ///< [in] inputs
                 const BarotropicOutput &Out ///< [out] outputs

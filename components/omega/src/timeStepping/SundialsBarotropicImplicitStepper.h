@@ -28,14 +28,18 @@
 /// the Coriolis term is explicit, evaluated with the average of the start
 /// velocity and the provisional velocity VelRef. In the split-explicit
 /// stepper VelRef is the start velocity in the first outer iteration and the
-/// first iteration's result in the second, which makes the Coriolis term
-/// trapezoidal over the two iterations.
+/// previous iteration's result afterwards, which makes the Coriolis term the
+/// explicit trapezoidal (Heun) rule over two iterations, and forward Euler
+/// with one.
 ///
 /// The Krylov vectors hold the owned cells only, so their inner products are
 /// global without double counting halo cells; the operator exchanges halos
 /// of its argument in a work array. The solver is given the residual of the
 /// initial guess B'^n and solves for the correction from a zero guess, since
-/// right-preconditioned BiCGStab in SUNDIALS needs a zero initial guess.
+/// right-preconditioned BiCGStab in SUNDIALS needs a zero initial guess. The
+/// solve stops when the residual 2-norm is below RelTolerance times that of
+/// the initial guess plus AbsTolerance; a solve that ends without reducing
+/// the residual aborts.
 //
 //===----------------------------------------------------------------------===//
 
@@ -59,6 +63,12 @@ class SundialsBarotropicImplicitStepper : public BarotropicStepper {
    );
 
    ~SundialsBarotropicImplicitStepper() override;
+
+   // The stepper owns SUNDIALS objects, which must not be freed twice
+   SundialsBarotropicImplicitStepper(
+       const SundialsBarotropicImplicitStepper &) = delete;
+   SundialsBarotropicImplicitStepper &
+   operator=(const SundialsBarotropicImplicitStepper &) = delete;
 
    /// Advances the barotropic system over the window of In in one step
    void advance(const BarotropicInput &In,  ///< [in] inputs

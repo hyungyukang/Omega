@@ -346,39 +346,57 @@ void SundialsBarotropicImplicitStepper::advance(const BarotropicInput &In,
        });
    Pacer::stop("BtrImp:setup", 3);
 
-   // 3. Krylov solve, to RelTolerance relative to the right-hand side norm
-   // plus AbsTolerance, on the residual 2-norm
+   // 3. Krylov solve for the correction dx to the initial guess x0 = B'^n,
+   // A dx = b - A x0, from a zero guess; the residual of dx is the residual
+   // of x0 + dx. The tolerance on its 2-norm is RelTolerance times the norm
+   // of the initial residual plus AbsTolerance, which does not depend on the
+   // size of B'^n itself.
    Pacer::start("BtrImp:solve", 3);
-   const Real RhsNorm = std::sqrt(N_VDotProd(RhsVec, RhsVec));
-   LastTolerance      = Config.RelTolerance * RhsNorm + Config.AbsTolerance;
-
-   // Solve A dx = b - A x0 for the correction to the initial guess x0 = B'^n
-   // from a zero guess; the residual of dx is the residual of x0 + dx
    applyOperator(SolVec, ResVec);
    N_VLinearSum(1._Real, RhsVec, -1._Real, ResVec, ResVec);
    N_VConst(0._Real, CorrVec);
+   const Real InitResNorm = std::sqrt(N_VDotProd(ResVec, ResVec));
+   LastTolerance = Config.RelTolerance * InitResNorm + Config.AbsTolerance;
 
-   SUNLinSolSetZeroGuess(LS, SUNTRUE);
-   if (SUNLinSolSetup(LS, nullptr) != SUN_SUCCESS)
-      ABORT_ERROR("{}: SUNLinSolSetup failed", Name);
-   const int Flag = SUNLinSolSolve(LS, nullptr, CorrVec, ResVec, LastTolerance);
-   LastNumIterations = SUNLinSolNumIters(LS);
-   LastResidualNorm  = SUNLinSolResNorm(LS);
+   int Flag = SUN_SUCCESS;
+   if (InitResNorm <= LastTolerance) {
+      // B'^n already solves the equation, e.g. for a state at rest
+      LastNumIterations = 0;
+      LastResidualNorm  = InitResNorm;
+   } else {
+      SUNLinSolSetZeroGuess(LS, SUNTRUE);
+      if (SUNLinSolSetup(LS, nullptr) != SUN_SUCCESS)
+         ABORT_ERROR("{}: SUNLinSolSetup failed", Name);
+      Flag = SUNLinSolSolve(LS, nullptr, CorrVec, ResVec, LastTolerance);
+      LastNumIterations = SUNLinSolNumIters(LS);
+      LastResidualNorm  = SUNLinSolResNorm(LS);
+   }
+
+   // Only a converged solve, or one that reduced the residual, returns a
+   // usable correction: after a failed solve, right-preconditioned BiCGStab
+   // returns its iterate without the preconditioner applied, and PCG one no
+   // better than the initial guess, which would make the step explicit for
+   // gravity waves
+   if (Flag != SUN_SUCCESS && Flag != SUNLS_RES_REDUCED)
+      ABORT_ERROR("{}: the {} solve of the barotropic pseudo-thickness "
+                  "equation failed with flag {} after {} iterations "
+                  "(residual {}, initial residual {}, tolerance {}); "
+                  "increase ModeSplitShare::Barotropic::MaxIterations, "
+                  "loosen RelTolerance or use the Jacobi preconditioner",
+                  Name, linearSolverName(Config.LinearSolver), Flag,
+                  LastNumIterations, LastResidualNorm, InitResNorm,
+                  LastTolerance);
+   if (Flag == SUNLS_RES_REDUCED)
+      LOG_WARN("{}: the {} solve did not reach the tolerance in {} "
+               "iterations (residual {}, initial residual {}, tolerance {})",
+               Name, linearSolverName(Config.LinearSolver), LastNumIterations,
+               LastResidualNorm, InitResNorm, LastTolerance);
+   LOG_DEBUG("{}: {} solve in {} iterations, residual {}, initial residual "
+             "{}, tolerance {}",
+             Name, linearSolverName(Config.LinearSolver), LastNumIterations,
+             LastResidualNorm, InitResNorm, LastTolerance);
    N_VLinearSum(1._Real, SolVec, 1._Real, CorrVec, SolVec);
    Pacer::stop("BtrImp:solve", 3);
-
-   if (Flag < 0)
-      ABORT_ERROR("{}: the {} solve of the barotropic pseudo-thickness "
-                  "equation failed with flag {}",
-                  Name, linearSolverName(Config.LinearSolver), Flag);
-   if (Flag != SUN_SUCCESS)
-      LOG_WARN("{}: the {} solve did not converge in {} iterations "
-               "(residual {}, tolerance {}, flag {})",
-               Name, linearSolverName(Config.LinearSolver), LastNumIterations,
-               LastResidualNorm, LastTolerance, Flag);
-   LOG_DEBUG("{}: {} solve in {} iterations, residual {}, tolerance {}", Name,
-             linearSolverName(Config.LinearSolver), LastNumIterations,
-             LastResidualNorm, LastTolerance);
 
    // 4. New pseudo thickness with halo, then the new velocity explicitly from
    // it, and the flux formed from the final velocity

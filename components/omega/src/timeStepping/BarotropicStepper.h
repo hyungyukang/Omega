@@ -16,10 +16,16 @@
 /// velocity, the pressure anomaly at the end of the window and the
 /// time-averaged barotropic flux used for the transport-velocity correction.
 ///
-/// Every input and output is passed as an argument, so the same stepper can
-/// be called from any baroclinic stepper: the Omega SplitExplicitRK2 stepper
-/// calls it once per outer iteration, and a SUNDIALS baroclinic stepper can
-/// call it from its stage right-hand side with a stage-dependent window.
+/// The state, the forcing and the window are passed as arguments, so the
+/// same stepper can be called from any baroclinic stepper: the Omega
+/// SplitExplicitRK2 stepper calls it once per outer iteration, and a SUNDIALS
+/// baroclinic stepper can call it from its stage right-hand side with a
+/// stage-dependent window. Three inputs are not arguments and must be
+/// consistent with them when advance is called: the column flux thickness is
+/// summed from the flux pseudo thickness (and its centered or upwind choice)
+/// of the auxiliary state given at construction, the depth-mean specific
+/// volume alphabar is read from the Eos instance, and the Coriolis parameter
+/// from the mesh.
 ///
 /// The steppers are selected in the ModeSplitShare subgroup of the
 /// TimeIntegration configuration:
@@ -40,8 +46,9 @@
 ///       # Implicit stepper: weight of the new time level (0.5 is
 ///       # Crank-Nicolson), Krylov solver (PCG or BiCGStab) for the
 ///       # pseudo-thickness (B') equation, its preconditioner (None or
-///       # Jacobi), relative and absolute tolerances on the residual 2-norm
-///       # and maximum number of iterations
+///       # Jacobi), the tolerance on the residual 2-norm relative to the
+///       # residual of the initial guess B'^n, an absolute tolerance on that
+///       # norm [Pa m^2] and the maximum number of iterations
 ///       Theta: 0.5
 ///       LinearSolver: PCG
 ///       Preconditioner: Jacobi
@@ -102,7 +109,9 @@ struct BarotropicInput {
                            ///< used to center the implicit Coriolis term
    Array1DReal Forcing;    ///< barotropic forcing Gbar (edges)
    Real Window  = 0;       ///< window length [s]
-   I4 NSubsteps = 1;       ///< explicit substeps over the window
+   I4 NSubsteps = 1;       ///< substeps of the explicit steppers over the
+                           ///< window; the implicit stepper always takes
+                           ///< one step over the whole window
 };
 
 /// Outputs of one barotropic advance. Vel may alias VelRef and Press may
@@ -158,14 +167,15 @@ class BarotropicStepper {
    /// Name of the method
    const std::string &getMethodName() const { return MethodName; }
 
+   /// Sums the flux pseudo thickness of the provisional auxiliary state over
+   /// the active layers of every edge into ColumnFluxThickEdge. Public only
+   /// because of CUDA limitations on lambdas in non-public member functions.
+   void computeColumnFluxThickness() const;
+
  protected:
    BarotropicStepper(const std::string &InName, const std::string &InMethod,
                      const AuxiliaryState *InAuxState, const HorzMesh *InMesh,
                      Halo *InMeshHalo, const VertCoord *InVCoord);
-
-   /// Sums the flux pseudo thickness of the provisional auxiliary state over
-   /// the active layers of every edge into ColumnFluxThickEdge
-   void computeColumnFluxThickness() const;
 
    /// True if the flux thickness is upwinded rather than centered
    bool upwindFluxThickness() const;

@@ -70,8 +70,8 @@ The `Barotropic` subgroup selects the barotropic stepper within the
 | Theta | 0.5 | `Implicit` only: weight of the new time level, in [0.5, 1]; 0.5 is Crank-Nicolson |
 | LinearSolver | PCG | `Implicit` only: `PCG` or `BiCGStab` |
 | Preconditioner | Jacobi | `Implicit` only: `None` or `Jacobi` |
-| RelTolerance | 1.0e-10 | `Implicit` only: tolerance on the residual 2-norm relative to the right-hand side norm |
-| AbsTolerance | 0.0 | `Implicit` only: absolute tolerance added to the relative one |
+| RelTolerance | 1.0e-10 | `Implicit` only: tolerance on the residual 2-norm relative to the residual of the initial guess `B'^n` |
+| AbsTolerance | 0.0 | `Implicit` only: absolute tolerance added to the relative one, on the global residual 2-norm of the area-weighted equation [Pa m^2] |
 | MaxIterations | 1000 | `Implicit` only: maximum Krylov iterations |
 
 `BtrTimeStepper: Predictor-Corrector` is kept for compatibility and is the
@@ -232,8 +232,20 @@ steppers implement the interface:
   recomputed from its divergence, so mass is conserved and the flux matches
   the `B'` update whatever the solver tolerance. The flux thickness is held at
   the start of the window and the Coriolis term is explicit, with the average
-  of `VelStart` and `VelRef`, which makes it trapezoidal over the two outer
-  iterations.
+  of `VelStart` and `VelRef`, which makes it the explicit trapezoidal (Heun)
+  rule over the two outer iterations (forward Euler with one, for which
+  `readConfigOptions` warns). The Krylov tolerance is relative to the residual
+  of the initial guess `B'^n`, so it does not depend on the size of `B'`
+  itself; a solve that ends without reducing the residual aborts, since its
+  iterate is not usable (right-preconditioned BiCGStab returns it without the
+  preconditioner applied).
+
+The steppers read three inputs that are not arguments of `advance`, which a
+new caller must keep consistent with the arguments: the column flux thickness,
+summed from the flux pseudo thickness of the `AuxiliaryState` given at
+construction (with its centered or upwind choice), the depth-mean specific
+volume of the `Eos` instance and the mesh Coriolis parameter. The implicit
+stepper ignores `NSubsteps` and takes one step over the window.
 
 `SplitExplicitBarotropicPCStepper::advance` integrates the
 barotropic mode with a forward-backward predictor-corrector scheme, subcycled
@@ -343,6 +355,10 @@ a stop time/end alarm and checks that the step count increments across calls to
 sphere test mesh with a prescribed column thickness and the Earth's Coriolis
 parameter: reading the options, a state at rest staying at rest, mass
 conservation and the flux consistency of the SUNDIALS steppers, convergence of
-the pressure anomaly to an RK4 reference (second order for `RK2` and
-Crank-Nicolson, third for `RK3`), and the implicit stepper with PCG and
-BiCGStab, with and without Jacobi preconditioning.
+the pressure anomaly to an RK4 reference (first order for backward Euler,
+second for `RK2` and Crank-Nicolson, third for `RK3`) and, for the explicit
+steppers, of the window-averaged velocity, the same result when the outputs
+alias `VelRef` and `PressRef` as in `SplitExplicitRK2`, and the implicit
+stepper with PCG and BiCGStab, with and without Jacobi preconditioning. The
+test mesh has no land, so masked and inactive edges are not exercised; for the
+implicit stepper the flux consistency holds by construction.

@@ -95,6 +95,14 @@ SplitExplicitInit::readConfigOptions(const TimeInterval &TimeStep,
                SEConfig.NTimeStepIteration, TimeStepSeconds);
    } else if (SEConfig.BtrConfig.Method == BarotropicMethod::SundialsImplicit) {
       SEConfig.NBtrSubcycles = 1;
+      // The implicit stepper centers its explicit Coriolis term with the
+      // velocity of the previous iteration; with a single iteration the term
+      // is forward Euler, which amplifies inertial oscillations every step
+      if (SEConfig.NTimeStepIteration < 2)
+         LOG_WARN("SplitExplicitRK2: the implicit barotropic stepper with "
+                  "NTimeStepIteration=1 treats the barotropic Coriolis term "
+                  "with forward Euler, which is unstable for inertial "
+                  "oscillations; use NTimeStepIteration >= 2");
       LOG_INFO("SplitExplicitRK2: TimeStep={} s, implicit barotropic step "
                "with the baroclinic time step, NTimeStepIteration={}, "
                "NBclCoriolisIteration={}",

@@ -12,13 +12,13 @@
 ///    utilde     = ubar^n + W [ Cor - (1-Theta) alphabar grad B'^n + Gbar ]
 ///    B'^{n+1}   = B'^n - W div( P [Theta ubar^{n+1} + (1-Theta) ubar^n] )
 /// Substituting the first equation into the last gives a symmetric positive
-/// definite Helmholtz equation for the pseudo thickness, written for B',
+/// definite Helmholtz equation for the barotropic pressure anomaly B',
 ///    A_i B'^{n+1}_i + Theta^2 W^2 sum_e s_ie w_e (B'^{n+1}_c1 - B'^{n+1}_c0)
 ///       = A_i [ B'^n - W div( P (Theta utilde + (1-Theta) ubar^n) ) ]_i
 /// with w_e = dv_e P_e alphabar_e / dc_e and A_i the cell area, which is
 /// solved with the SUNDIALS PCG or BiCGStab solver, used without an ARKODE
 /// integrator. The barotropic velocity is then computed explicitly from the
-/// new pseudo thickness, the flux P (Theta ubar^{n+1} + (1-Theta) ubar^n) is
+/// new pressure anomaly, the flux P (Theta ubar^{n+1} + (1-Theta) ubar^n) is
 /// formed from the final velocity and B'^{n+1} is recomputed from its
 /// divergence, so that mass is conserved and the flux returned for the
 /// transport-velocity correction matches the B' update exactly, whatever the
@@ -115,7 +115,7 @@ class SundialsBarotropicImplicitStepper : public BarotropicStepper {
    Array1DReal VelTilde;
    Array1DReal MeanSpecVolEdge;
 
-   /// Cell work arrays: operator argument with halo, new pseudo thickness
+   /// Cell work arrays: operator argument with halo, new pressure anomaly
    /// with halo and the operator diagonal
    Array1DReal OperatorArg;
    Array1DReal PressNew;

@@ -45,7 +45,7 @@
 ///       ExplicitMethod: ForwardBackward
 ///       # Implicit stepper: weight of the new time level (0.5 is
 ///       # Crank-Nicolson), Krylov solver (PCG or BiCGStab) for the
-///       # pseudo-thickness (B') equation, its preconditioner (None or
+///       # barotropic pressure (B') equation, its preconditioner (None or
 ///       # Jacobi), the tolerance on the residual 2-norm relative to the
 ///       # residual of the initial guess B'^n, an absolute tolerance on that
 ///       # norm [Pa m^2] and the maximum number of iterations

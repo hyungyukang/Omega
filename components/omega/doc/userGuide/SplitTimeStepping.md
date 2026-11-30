@@ -76,20 +76,21 @@ The `Barotropic` subgroup chooses the barotropic scheme:
 | ------------------ | ----------- | ------- |
 | ExplicitMethod | `Explicit` only: `ForwardBackward` (the Omega forward-backward predictor-corrector), `RK2`, `RK3`, `RK4` or the name of any SUNDIALS explicit Butcher table, integrated with SUNDIALS ARKODE | ForwardBackward |
 | Theta | `Implicit` only: weight of the new time level, between 0.5 (Crank-Nicolson) and 1 (backward Euler) | 0.5 |
-| LinearSolver | `Implicit` only: SUNDIALS Krylov solver for the pseudo-thickness equation, `PCG` or `BiCGStab` | PCG |
+| LinearSolver | `Implicit` only: SUNDIALS Krylov solver for the barotropic pressure equation, `PCG` or `BiCGStab` | PCG |
 | Preconditioner | `Implicit` only: `None` or `Jacobi` | Jacobi |
-| RelTolerance | `Implicit` only: solver tolerance on the residual 2-norm, relative to the residual of the initial guess (the pseudo thickness at the start of the step) | 1.0e-10 |
+| RelTolerance | `Implicit` only: solver tolerance on the residual 2-norm, relative to the residual of the initial guess (the barotropic pressure anomaly at the start of the step) | 1.0e-10 |
 | AbsTolerance | `Implicit` only: absolute tolerance added to the relative one, on the global 2-norm of the residual of the cell-area-weighted equation, in Pa m^2 | 0.0 |
 | MaxIterations | `Implicit` only: maximum number of solver iterations | 1000 |
 
-With `Implicit`, the pseudo thickness (barotropic pressure anomaly) is solved
-implicitly over one baroclinic time step and the barotropic velocity is then
-computed explicitly from its new value; mass is conserved independently of the
-solver tolerance. The run stops with an error if the solver fails without
-reducing the residual, and a warning is printed if it reduces the residual
-without reaching the tolerance in `MaxIterations` iterations. The explicit `RK2` method is weakly unstable for gravity
-waves, since two-stage Runge-Kutta methods do not contain the imaginary axis in
-their stability region; `RK3` and `RK4` are stable for them.
+With `Implicit`, the barotropic pressure anomaly is solved implicitly in the
+barotropic system over one baroclinic time step and the barotropic normal
+velocity is then computed explicitly from its new value; mass is conserved
+independently of the solver tolerance. The run stops with an error if the
+solver fails without reducing the residual, and a warning is printed if it
+reduces the residual without reaching the tolerance in `MaxIterations`
+iterations. The explicit `RK2` method is weakly unstable for gravity waves,
+since two-stage Runge-Kutta methods do not contain the imaginary axis in their
+stability region; `RK3` and `RK4` are stable for them.
 
 When choosing an explicit method, note that each barotropic step of an
 `s`-stage SUNDIALS method takes `s` tendency evaluations and `s` halo exchanges

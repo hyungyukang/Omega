@@ -225,8 +225,9 @@ steppers implement the interface:
   exchanges the `ubar` and `B'` halos once per stage.
 - `SundialsBarotropicImplicitStepper` takes one theta step over the window.
   Eliminating the new velocity gives a symmetric positive definite Helmholtz
-  equation for `B'` (the pseudo thickness), which is solved with SUNDIALS PCG or
-  BiCGStab used without an ARKODE integrator, on vectors of the owned cells.
+  equation for the barotropic pressure anomaly `B'`, which is solved with
+  SUNDIALS PCG or BiCGStab used without an ARKODE integrator, on vectors of the
+  owned cells.
   The new velocity is then computed explicitly from the new `B'`, the flux
   `P (Theta ubar^{n+1} + (1-Theta) ubar^n)` is formed from it and `B'` is
   recomputed from its divergence, so mass is conserved and the flux matches

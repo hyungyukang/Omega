@@ -1,9 +1,9 @@
 //===-- SundialsBarotropicImplicitStepper.cpp - theta barotropic -*- C++
 //-*-===//
 //
-// Implicit (theta / Crank-Nicolson) barotropic stepper: the pseudo thickness
-// (barotropic pressure anomaly) is solved implicitly with a SUNDIALS Krylov
-// solver and the barotropic velocity is then computed from it explicitly.
+// Implicit (theta / Crank-Nicolson) barotropic stepper: the barotropic
+// pressure anomaly B' is solved implicitly with a SUNDIALS Krylov solver and
+// the barotropic normal velocity is then computed from it explicitly.
 //
 //===----------------------------------------------------------------------===//
 
@@ -378,7 +378,7 @@ void SundialsBarotropicImplicitStepper::advance(const BarotropicInput &In,
    // better than the initial guess, which would make the step explicit for
    // gravity waves
    if (Flag != SUN_SUCCESS && Flag != SUNLS_RES_REDUCED)
-      ABORT_ERROR("{}: the {} solve of the barotropic pseudo-thickness "
+      ABORT_ERROR("{}: the {} solve of the barotropic pressure "
                   "equation failed with flag {} after {} iterations "
                   "(residual {}, initial residual {}, tolerance {}); "
                   "increase ModeSplitShare::Barotropic::MaxIterations, "
@@ -398,7 +398,7 @@ void SundialsBarotropicImplicitStepper::advance(const BarotropicInput &In,
    N_VLinearSum(1._Real, SolVec, 1._Real, CorrVec, SolVec);
    Pacer::stop("BtrImp:solve", 3);
 
-   // 4. New pseudo thickness with halo, then the new velocity explicitly from
+   // 4. New pressure anomaly with halo, then the new velocity explicitly from
    // it, and the flux formed from the final velocity
    Array1DReal LocPressNew = PressNew;
    parallelFor(

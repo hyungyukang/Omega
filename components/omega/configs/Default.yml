@@ -28,6 +28,7 @@ Omega:
         MaxIterations: 1000
     Sundials:
       Method: RK4
+      SplitMethod: RK2
   Decomp:
     HaloWidth: 3
     DecompMethod: MetisKWay

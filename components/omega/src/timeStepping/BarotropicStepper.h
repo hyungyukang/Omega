@@ -40,8 +40,10 @@
 ///     BtrTimeStep: 0000_00:00:20
 ///     Barotropic:
 ///       # Explicit steppers: ForwardBackward (the Omega predictor-corrector),
-///       # RK2 (explicit midpoint), RK3 (SSP RK3), RK4, or the name of any
-///       # SUNDIALS explicit Butcher table, integrated with ARKODE ERKStep
+///       # SundialsForwardBackward (the same predictor-corrector with its
+///       # substeps taken by ARKODE ERKStep), RK2 (explicit midpoint), RK3
+///       # (SSP RK3), RK4, or the name of any SUNDIALS explicit Butcher table,
+///       # integrated with ARKODE ERKStep
 ///       ExplicitMethod: ForwardBackward
 ///       # Implicit stepper: weight of the new time level (0.5 is
 ///       # Crank-Nicolson), Krylov solver (PCG or BiCGStab) for the
@@ -74,9 +76,10 @@ class AuxiliaryState;
 
 /// Barotropic stepping algorithms
 enum class BarotropicMethod {
-   ForwardBackward,  ///< Omega forward-backward predictor-corrector
-   SundialsExplicit, ///< explicit Runge-Kutta with SUNDIALS ERKStep
-   SundialsImplicit, ///< theta method with a SUNDIALS Krylov solver
+   ForwardBackward,         ///< Omega forward-backward predictor-corrector
+   SundialsForwardBackward, ///< the same predictor-corrector with SUNDIALS
+   SundialsExplicit,        ///< explicit Runge-Kutta with SUNDIALS ERKStep
+   SundialsImplicit,        ///< theta method with a SUNDIALS Krylov solver
    Invalid
 };
 
@@ -89,7 +92,8 @@ enum class BarotropicPreconditioner { None, Jacobi };
 /// Options of the barotropic steppers
 struct BarotropicStepperConfig {
    BarotropicMethod Method = BarotropicMethod::ForwardBackward;
-   /// Name of the explicit method (ForwardBackward or an ERK table)
+   /// Name of the explicit method (ForwardBackward,
+   /// SundialsForwardBackward or an ERK table)
    std::string ExplicitMethod = "ForwardBackward";
    /// Weight of the new time level in the implicit stepper
    Real Theta                              = 0.5_Real;

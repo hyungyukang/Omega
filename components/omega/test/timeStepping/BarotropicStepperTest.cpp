@@ -265,9 +265,12 @@ makeStepper(const BarotropicStepperConfig &Cfg, const std::string &Name) {
 BarotropicStepperConfig explicitConfig(const std::string &Method) {
    BarotropicStepperConfig Cfg;
    Cfg.ExplicitMethod = Method;
-   Cfg.Method         = Method == "ForwardBackward"
-                            ? BarotropicMethod::ForwardBackward
-                            : BarotropicMethod::SundialsExplicit;
+   if (Method == "ForwardBackward")
+      Cfg.Method = BarotropicMethod::ForwardBackward;
+   else if (Method == "SundialsForwardBackward")
+      Cfg.Method = BarotropicMethod::SundialsForwardBackward;
+   else
+      Cfg.Method = BarotropicMethod::SundialsExplicit;
    return Cfg;
 }
 
@@ -641,6 +644,40 @@ void finalizeBarotropicTest() {
 }
 
 //------------------------------------------------------------------------------
+// The SUNDIALS forward-backward stepper takes the same substeps as the Omega
+// predictor-corrector, so the two must agree to round-off
+int testSundialsFBMatchesOmega() {
+   const auto *Mesh = HorzMesh::getDefault();
+   auto Omega       = makeStepper(explicitConfig("ForwardBackward"), "BtrEqPC");
+   auto Sundials =
+       makeStepper(explicitConfig("SundialsForwardBackward"), "BtrEqSFB");
+
+   BtrArrays A = makeArrays("EqPC");
+   BtrArrays B = makeArrays("EqSFB");
+   setInitialState(A, false);
+   setInitialState(B, false);
+   advanceOnce(*Omega, A, TestWindow, 32);
+   advanceOnce(*Sundials, B, TestWindow, 32);
+
+   const Real VelDiff = maxAbsDiff(A.Vel, B.Vel, Mesh->NEdgesOwned) /
+                        maxAbs(A.Vel, Mesh->NEdgesOwned);
+   const Real PressDiff = maxAbsDiff(A.Press, B.Press, Mesh->NCellsOwned) /
+                          maxAbsDiff(A.Press, A.PressStart, Mesh->NCellsOwned);
+   const Real FluxDiff = maxAbsDiff(A.Flux, B.Flux, Mesh->NEdgesOwned) /
+                         maxAbs(A.Flux, Mesh->NEdgesOwned);
+   const bool Pass =
+       VelDiff <= 1.e-11 && PressDiff <= 1.e-11 && FluxDiff <= 1.e-11;
+   LOG_INFO("BarotropicStepperTest: SundialsForwardBackward against the Omega "
+            "predictor-corrector: relative differences ubar {:.3e}, B' "
+            "{:.3e}, flux {:.3e} {}",
+            VelDiff, PressDiff, FluxDiff, Pass ? "PASS" : "FAIL");
+   if (!Pass)
+      LOG_ERROR("BarotropicStepperTest: SundialsForwardBackward differs from "
+                "the Omega predictor-corrector");
+   return Pass ? 0 : 1;
+}
+
+//------------------------------------------------------------------------------
 int runBarotropicTests() {
 
    int Err = testReadConfig();
@@ -668,6 +705,7 @@ int runBarotropicTests() {
    };
    const std::vector<ExplicitCase> Cases = {
        {"ForwardBackward", 1., 0.2, true, false},
+       {"SundialsForwardBackward", 1., 0.2, true, false},
        {"RK2", 2., 0.3, false, true},
        {"RK3", 3., 0.3, false, true}};
 
@@ -705,6 +743,7 @@ int runBarotropicTests() {
    }
 
    Err += testSolvers();
+   Err += testSundialsFBMatchesOmega();
 
    return Err;
 }

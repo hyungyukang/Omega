@@ -19,7 +19,9 @@
 ///    CalendarType: No Leap
 ///    # Algorithm to use for the dynamics time integration
 ///    # Supported options are Forward-Backward (default), RungeKutta2,
-///    # RungeKutta4, SplitExplicitRK2, UnsplitRK2 and Sundials
+///    # RungeKutta4, SplitExplicitRK2, UnsplitRK2, Sundials and SundialsSplit
+///    # (the SplitExplicitRK2 steps with SUNDIALS forming the baroclinic
+///    # stages; see SundialsSplitStepper.h)
 ///    TimeStepper: Forward-Backward
 ///    # Time step to use, in form of DDDD_hh:mm:ss (days, hours, minutes, secs)
 ///    TimeStep: 0000_00:10:00
@@ -104,6 +106,7 @@ enum class TimeStepperType {
    SplitExplicitRK2,
    UnsplitRK2,
    Sundials,
+   SundialsSplit,
    Invalid
 };
 

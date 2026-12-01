@@ -12,6 +12,7 @@
 #include "Logging.h"
 #include "SplitExplicitBarotropicPCStepper.h"
 #include "SundialsBarotropicExplicitStepper.h"
+#include "SundialsBarotropicFBStepper.h"
 #include "SundialsBarotropicImplicitStepper.h"
 
 namespace OMEGA {
@@ -76,9 +77,12 @@ BarotropicStepper::readConfig(const std::string &BtrTimeStepperStr) {
    } else if (BtrTimeStepperStr == "Explicit") {
       if (HasBtrConfig)
          BtrConfig.get("ExplicitMethod", Cfg.ExplicitMethod);
-      Cfg.Method = Cfg.ExplicitMethod == "ForwardBackward"
-                       ? BarotropicMethod::ForwardBackward
-                       : BarotropicMethod::SundialsExplicit;
+      if (Cfg.ExplicitMethod == "ForwardBackward")
+         Cfg.Method = BarotropicMethod::ForwardBackward;
+      else if (Cfg.ExplicitMethod == "SundialsForwardBackward")
+         Cfg.Method = BarotropicMethod::SundialsForwardBackward;
+      else
+         Cfg.Method = BarotropicMethod::SundialsExplicit;
    } else if (BtrTimeStepperStr == "Implicit") {
       Cfg.Method = BarotropicMethod::SundialsImplicit;
    } else {
@@ -141,6 +145,9 @@ BarotropicStepper::create(const BarotropicStepperConfig &Cfg,
    case BarotropicMethod::ForwardBackward:
       return std::make_unique<SplitExplicitBarotropicPCStepper>(
           Name, AuxState, Mesh, MeshHalo, VCoord);
+   case BarotropicMethod::SundialsForwardBackward:
+      return std::make_unique<SundialsBarotropicFBStepper>(Name, AuxState, Mesh,
+                                                           MeshHalo, VCoord);
    case BarotropicMethod::SundialsExplicit:
       return std::make_unique<SundialsBarotropicExplicitStepper>(
           Name, Cfg, AuxState, Mesh, MeshHalo, VCoord);

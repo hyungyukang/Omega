@@ -37,9 +37,11 @@ term is included in the potential-vorticity tendency (`CoriolisTendMode::PVFlux`
 | `SplitExplicitTypes.h` | `SplitExplicitConfig` and `SplitExplicitScratch` |
 | `SplitExplicitInit.{h,cpp}` | config reading, scratch allocation, velocity split |
 | `SplitExplicitRK2Stepper.{h,cpp}` | Stages 1 and 3, and the time-step iteration |
+| `SundialsSplitStepper.{h,cpp}` | `SundialsSplit`: the `SplitExplicitRK2` steps with ARKODE ERKStep forming the baroclinic stages |
 | `BarotropicStepper.{h,cpp}` | Stage 2 interface: options, creation and shared utilities of the barotropic steppers |
 | `SplitExplicitBarotropicPCStepper.{h,cpp}` | forward-backward predictor-corrector barotropic subcycle |
 | `SundialsBarotropicExplicitStepper.{h,cpp}` | explicit Runge-Kutta barotropic stepper on SUNDIALS ERKStep |
+| `SundialsBarotropicFBStepper.{h,cpp}` | the forward-backward predictor-corrector with its substeps taken by SUNDIALS ERKStep |
 | `SundialsBarotropicImplicitStepper.{h,cpp}` | implicit (theta / Crank-Nicolson) barotropic stepper with a SUNDIALS PCG or BiCGStab solver |
 
 ## Configuration
@@ -66,7 +68,7 @@ The `Barotropic` subgroup selects the barotropic stepper within the
 
 | Option | Default | Notes |
 | ------ | ------- | ----- |
-| ExplicitMethod | ForwardBackward | `Explicit` only: `ForwardBackward` (the predictor-corrector), `RK2`, `RK3`, `RK4` or a SUNDIALS explicit Butcher table name |
+| ExplicitMethod | ForwardBackward | `Explicit` only: `ForwardBackward` (the predictor-corrector), `SundialsForwardBackward` (the same with SUNDIALS ERKStep), `RK2`, `RK3`, `RK4` or a SUNDIALS explicit Butcher table name |
 | Theta | 0.5 | `Implicit` only: weight of the new time level, in [0.5, 1]; 0.5 is Crank-Nicolson |
 | LinearSolver | PCG | `Implicit` only: `PCG` or `BiCGStab` |
 | Preconditioner | Jacobi | `Implicit` only: `None` or `Jacobi` |
@@ -213,10 +215,21 @@ BtrStepper->advance(In, Out);
 
 `getDefaultWindow` gives `[0, 2*TimeStep]` in `2*NBtrSubcycles` substeps for the
 explicit steppers and `[0, TimeStep]` in one step for the implicit stepper.
-The outputs may alias `VelRef` and `PressRef` but not the start arrays. Three
+The outputs may alias `VelRef` and `PressRef` but not the start arrays. Four
 steppers implement the interface:
 
 - `SplitExplicitBarotropicPCStepper` (`ForwardBackward`), described below.
+- `SundialsBarotropicFBStepper` (`SundialsForwardBackward`) takes the same
+  predictor-corrector substeps with ERKStep. The substep updates the velocity
+  and the pressure anomaly with different weights (a partitioned Runge-Kutta
+  method), which is written as a four-stage explicit table,
+  `A = [0 0 0 0; G1 0 0 0; 1 G2 0 0; 0 G2 G3 0]`, `b = (0, 0, 1, 1)`, whose
+  stages alternately return only the velocity tendency (stages 1 and 3) or
+  only the pressure-anomaly tendency (stages 2 and 4); the right-hand side
+  finds the stage with `ARKodeGetStageIndex`. The halos are exchanged once
+  per substep at the first stage and the later stages use the shrinking halo
+  ranges of the predictor-corrector, and the window averages are accumulated
+  after each substep as there, so the two agree to round-off.
 - `SundialsBarotropicExplicitStepper` integrates the system with `NSubsteps`
   fixed steps of an ERKStep method. Its state is `{ubar, B', PhiF, PhiU}`,
   where `PhiF` and `PhiU` integrate the flux `P(B') ubar` and `ubar` in time,
@@ -326,6 +339,41 @@ auxiliary variables from the completed `n+1` velocity, applies implicit
 vertical mixing with a further halo exchange when it is enabled, validates the
 state with `validateOceanState`, and advances the clock.
 
+## SundialsSplit
+
+`SundialsSplitStepper` derives from `SplitExplicitRK2Stepper` and reuses its
+stage functions, configuration and scratch, which are protected for that
+purpose. Its `doStep` takes one ARKODE ERKStep step of the explicit midpoint
+method (`ARKODE_EXPLICIT_MIDPOINT_EULER_2_1_2`) for
+`y = {PseudoThickness, NormalBaroclinicVelocity, thickness-weighted tracers}`:
+
+1. As in `SplitExplicitRK2`, `initializeNextState` copies the current level
+   to the next one with the baroclinic velocity split off; the weighted
+   tracers are kept in the next tracer level. ARKODE is reset to the current
+   level and forms the stages in the next one.
+2. The right-hand side of stage `i` (`computeStageRHS`) calls
+   `doBaroclinicVelocityUpdate` with iteration index `i` (velocity
+   tendencies at `t^n` for the first stage, at `t^{n+1/2}` with the midpoint
+   tracers for the second), `doBarotropicVelocityUpdate` (from `t^n` over
+   `[0, 2 dt]`), `computeTransportVelocity`, and the thickness and tracer
+   tendencies of Stage 3 with frazil weight `b_i`. It returns the thickness
+   and tracer tendencies and the baroclinic velocity tendency without the
+   barotropic forcing, `IterVelocityTend - BarotropicForcing`.
+3. Before the midpoint stage is used, `prepareStage` computes the midpoint
+   tracers with `updateTracersToMidpoint` from the first stage's tendencies,
+   resets the barotropic pressure anomaly from the midpoint thickness and
+   exchanges halos, as `SplitExplicitRK2` does between its iterations.
+4. After the step, the tracers are converted to concentrations, the velocity
+   is the new baroclinic velocity plus the window-averaged barotropic velocity
+   of the second stage (`SplitExplicitRK2` writes the same value as
+   `2 u'^{n+1/2} - u'^n + ubar`), and the barotropic pressure anomaly is reset
+   from the new thickness; the rest of the step is as in `SplitExplicitRK2`.
+
+The midpoint stage `y^n + dt/2 k_1` and the result `y^n + dt k_2` are the
+predictor and corrector of `SplitExplicitRK2`, so the two steppers agree to
+round-off for every barotropic stepper. `Sundials::SplitMethod` names the
+baroclinic method; only `RK2` exists so far.
+
 ## Scratch arrays
 
 The scratch arrays are allocated once by `SplitExplicitInit::allocateScratch`
@@ -349,8 +397,12 @@ currently checked for first order in that test configuration. This test
 expectation does not establish second-order accuracy of the full split scheme
 or isolate the source of its error. The test also exercises both types without
 a stop time/end alarm and checks that the step count increments across calls to
-`doStep`. `SplitExplicitRK2` is also run with the `Explicit` `RK3` and the
-`Implicit` barotropic steppers.
+`doStep`. `SplitExplicitRK2` is also run with the `Explicit` `RK3`,
+`SundialsForwardBackward` and the `Implicit` barotropic steppers.
+`SundialsSplit` is run with the predictor-corrector, `SundialsForwardBackward`,
+`RK3` and `Implicit` barotropic steppers, and each run is compared with
+`SplitExplicitRK2` with the same barotropic stepper, which it must match to
+round-off.
 
 `BarotropicStepperTest` tests the barotropic steppers on their own, on the
 sphere test mesh with a prescribed column thickness and the Earth's Coriolis
@@ -359,7 +411,9 @@ conservation and the flux consistency of the SUNDIALS steppers, convergence of
 the pressure anomaly to an RK4 reference (first order for backward Euler,
 second for `RK2` and Crank-Nicolson, third for `RK3`) and, for the explicit
 steppers, of the window-averaged velocity, the same result when the outputs
-alias `VelRef` and `PressRef` as in `SplitExplicitRK2`, and the implicit
-stepper with PCG and BiCGStab, with and without Jacobi preconditioning. The
+alias `VelRef` and `PressRef` as in `SplitExplicitRK2`, the implicit
+stepper with PCG and BiCGStab, with and without Jacobi preconditioning, and
+`SundialsForwardBackward` against the Omega predictor-corrector, which it must
+match to round-off. The
 test mesh has no land, so masked and inactive edges are not exercised; for the
 implicit stepper the flux consistency holds by construction.

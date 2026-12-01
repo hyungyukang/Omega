@@ -15,6 +15,7 @@
 #include "RungeKutta2Stepper.h"
 #include "RungeKutta4Stepper.h"
 #include "SplitExplicitRK2Stepper.h"
+#include "SundialsSplitStepper.h"
 #include "SundialsStepper.h"
 #include "VertMix.h"
 
@@ -52,10 +53,12 @@ TimeStepperType getTimeStepperFromStr(const std::string &InString) {
       TimeStepperChoice = TimeStepperType::UnsplitRK2;
    } else if (InString == "Sundials") {
       TimeStepperChoice = TimeStepperType::Sundials;
+   } else if (InString == "SundialsSplit") {
+      TimeStepperChoice = TimeStepperType::SundialsSplit;
    } else {
       ABORT_ERROR("TimeStepper should be one of 'Forward-Backward', "
                   "'RungeKutta4', 'RungeKutta2', 'SplitExplicitRK2', "
-                  "'UnsplitRK2' or 'Sundials' but got {}:",
+                  "'UnsplitRK2', 'Sundials' or 'SundialsSplit' but got {}:",
                   InString);
    }
 
@@ -371,6 +374,11 @@ TimeStepper *TimeStepper::create(
       NewTimeStepper =
           new SundialsStepper(InName, InTimeStep, InStartType, InStartTime,
                               InStopType, InStopTime, InDuration);
+      break;
+   case TimeStepperType::SundialsSplit:
+      NewTimeStepper =
+          new SundialsSplitStepper(InName, InTimeStep, InStartType, InStartTime,
+                                   InStopType, InStopTime, InDuration);
       break;
    case TimeStepperType::Invalid:
       ABORT_ERROR("Invalid time stepping method");

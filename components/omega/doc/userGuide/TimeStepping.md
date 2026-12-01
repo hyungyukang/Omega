@@ -42,8 +42,9 @@ The following time steppers are currently available:
 | SplitExplicitRK2 | mode-split RK2 with a subcycled barotropic mode |
 | UnsplitRK2 | the same RK2 scheme with mode splitting disabled |
 | Sundials | an explicit Runge-Kutta method from the SUNDIALS library, chosen with the `Sundials` subgroup |
+| SundialsSplit | the `SplitExplicitRK2` scheme with its Runge-Kutta stages formed by the SUNDIALS library |
 
-`SplitExplicitRK2` and `UnsplitRK2` use the `ModeSplitShare` configuration
+`SplitExplicitRK2`, `UnsplitRK2` and `SundialsSplit` use the `ModeSplitShare` configuration
 subgroup shown above. See [Split time stepping](#omega-user-split-time-stepping)
 for descriptions of these schemes and their configuration options.
 

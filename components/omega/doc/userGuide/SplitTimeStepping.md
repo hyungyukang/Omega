@@ -11,12 +11,22 @@ separates the two modes: the baroclinic velocity, thickness and tracers are
 advanced with the long model time step, while the barotropic mode is subcycled
 with a much shorter barotropic time step.
 
-Omega provides two time steppers built on the same RK2 scheme:
+Omega provides three time steppers built on the same RK2 scheme:
 
 | Config option name | Scheme |
 | ------------------- | ------- |
 | SplitExplicitRK2 | mode-split RK2, with the barotropic mode subcycled by a forward-backward predictor-corrector scheme |
+| SundialsSplit | the same mode-split RK2 scheme, with its baroclinic Runge-Kutta stages formed by the SUNDIALS ARKODE ERKStep integrator |
 | UnsplitRK2 | the same RK2 scheme without the mode split |
+
+`SundialsSplit` takes the steps of `SplitExplicitRK2` as the explicit midpoint
+method of ARKODE: the baroclinic velocity, thickness and tracers advance over
+the time step `dt`, and in each of the two stages the barotropic mode is
+advanced again from the start of the step over `[0, 2 dt]` with the selected
+barotropic stepper. It gives the `SplitExplicitRK2` result to round-off with
+every barotropic stepper. Its baroclinic method is set by `SplitMethod` in the
+`Sundials` subgroup; `RK2` is the only method so far, and
+`NTimeStepIteration` is not used.
 
 `UnsplitRK2` advances the barotropic mode with the full time step, so it needs
 a time step short enough for the barotropic mode. It is useful as a reference
@@ -32,7 +42,7 @@ external gravity waves.
 
 The time stepper is selected in the `TimeIntegration` section of the
 configuration file, together with a `ModeSplitShare` subgroup holding the
-options for `SplitExplicitRK2` and `UnsplitRK2`:
+options for `SplitExplicitRK2`, `SundialsSplit` and `UnsplitRK2`:
 
 ```yaml
   TimeIntegration:
@@ -74,7 +84,7 @@ The `Barotropic` subgroup chooses the barotropic scheme:
 
 | Configuration name | Description | Default |
 | ------------------ | ----------- | ------- |
-| ExplicitMethod | `Explicit` only: `ForwardBackward` (the Omega forward-backward predictor-corrector), `RK2`, `RK3`, `RK4` or the name of any SUNDIALS explicit Butcher table, integrated with SUNDIALS ARKODE | ForwardBackward |
+| ExplicitMethod | `Explicit` only: `ForwardBackward` (the Omega forward-backward predictor-corrector), `SundialsForwardBackward` (the same predictor-corrector with its substeps taken by SUNDIALS ARKODE), `RK2`, `RK3`, `RK4` or the name of any SUNDIALS explicit Butcher table, integrated with SUNDIALS ARKODE | ForwardBackward |
 | Theta | `Implicit` only: weight of the new time level, between 0.5 (Crank-Nicolson) and 1 (backward Euler) | 0.5 |
 | LinearSolver | `Implicit` only: SUNDIALS Krylov solver for the barotropic pressure equation, `PCG` or `BiCGStab` | PCG |
 | Preconditioner | `Implicit` only: `None` or `Jacobi` | Jacobi |

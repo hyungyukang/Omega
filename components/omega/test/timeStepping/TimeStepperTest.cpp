@@ -44,6 +44,7 @@
 #include "mpi.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iomanip>
 #include <limits>
@@ -489,10 +490,37 @@ template <class ArrayType> auto copyToHost(const ArrayType &Arr) {
    return Copy;
 }
 
+// Gives the velocity, thickness and tracers of the test state a vertical
+// structure, so that the baroclinic velocity of the split steppers is not
+// zero. The fields stay horizontally uniform, so their halos stay valid.
+void layerState() {
+   auto *State             = OceanState::get("TestState");
+   Array2DReal Thickness   = State->getPseudoThickness(0);
+   Array2DReal Velocity    = State->getNormalVelocity(0);
+   Array3DReal TracerArray = Tracers::getAll(0);
+   const int NLayers       = Thickness.extent_int(1);
+
+   parallelFor(
+       {Thickness.extent_int(0), NLayers}, KOKKOS_LAMBDA(int ICell, int K) {
+          Thickness(ICell, K) = 1._Real + 0.2_Real * K / NLayers;
+       });
+   parallelFor(
+       {Velocity.extent_int(0), NLayers}, KOKKOS_LAMBDA(int IEdge, int K) {
+          Velocity(IEdge, K) = 1._Real - 0.5_Real * K / NLayers;
+       });
+   parallelFor(
+       {TracerArray.extent_int(0), TracerArray.extent_int(1), NLayers},
+       KOKKOS_LAMBDA(int L, int ICell, int K) {
+          TracerArray(L, ICell, K) = 1._Real + 0.1_Real * (L + 1) * K / NLayers;
+       });
+}
+
 // Runs the test problem to the end time at the base time step with a new
-// stepper. RungeKutta4Stepper registers a provisional state under its name
-// that outlives the stepper, so each stepper created here needs its own name.
-FinalFields runToEnd(const std::string &StepperName, TimeStepperType Type) {
+// stepper, from the uniform or the layered test state. RungeKutta4Stepper
+// registers a provisional state under its name that outlives the stepper, so
+// each stepper created here needs its own name.
+FinalFields runToEnd(const std::string &StepperName, TimeStepperType Type,
+                     bool Layered = false) {
    auto *DefMesh        = HorzMesh::getDefault();
    auto *DefVCoord      = VertCoord::getDefault();
    auto *DefHalo        = Halo::getDefault();
@@ -511,6 +539,8 @@ FinalFields runToEnd(const std::string &StepperName, TimeStepperType Type) {
        TimeStepperStopType::AtTime, TimeEndTI);
 
    initState();
+   if (Layered)
+      layerState();
    Stepper->prepareFirstStep(State, Tracers::getAll(0), false);
    const int NSteps    = adjustTimeStep(Stepper, TimeEnd);
    TimeInstant CurTime = Stepper->getStartTime();
@@ -567,6 +597,53 @@ int testSundialsMatchesNative(const std::string &Method,
       LOG_ERROR("TimeStepperTest: Sundials {} differs from {} by {:.3e} > "
                 "{:.3e}",
                 Method, NativeName, MaxDiff, Tol);
+   }
+
+   return Err;
+}
+
+// Checks that SundialsSplit, which takes the SplitExplicitRK2 steps with
+// ARKODE forming the stages, gives the SplitExplicitRK2 result to round-off
+// with the barotropic stepper selected in the configuration, from the
+// layered state so that the baroclinic velocity is exercised
+int testSundialsSplitMatchesSE(const std::string &Label) {
+   int Err = 0;
+
+   const FinalFields Native =
+       runToEnd("NativeSE" + Label, TimeStepperType::SplitExplicitRK2, true);
+   const FinalFields Split =
+       runToEnd("SundialsSplit" + Label, TimeStepperType::SundialsSplit, true);
+
+   const auto *Mesh  = HorzMesh::getDefault();
+   const int NLayers = Native.Thickness.extent_int(1);
+   Real MaxDiff      = 0;
+   for (int K = 0; K < NLayers; ++K) {
+      for (int ICell = 0; ICell < Mesh->NCellsOwned; ++ICell) {
+         MaxDiff = std::max(MaxDiff, std::abs(Native.Thickness(ICell, K) -
+                                              Split.Thickness(ICell, K)));
+         for (int L = 0; L < Native.TracerArray.extent_int(0); ++L) {
+            MaxDiff =
+                std::max(MaxDiff, std::abs(Native.TracerArray(L, ICell, K) -
+                                           Split.TracerArray(L, ICell, K)));
+         }
+      }
+      for (int IEdge = 0; IEdge < Mesh->NEdgesOwned; ++IEdge) {
+         MaxDiff = std::max(MaxDiff, std::abs(Native.Velocity(IEdge, K) -
+                                              Split.Velocity(IEdge, K)));
+      }
+   }
+
+   // The fields are of order one; the two steppers group the same
+   // operations differently, so round-off accumulates over the steps
+   const Real Tol = 1.e-11;
+   LOG_INFO("TimeStepperTest: SundialsSplit vs SE-RK2 ({}): max difference "
+            "{:.3e}",
+            Label, MaxDiff);
+   if (MaxDiff > Tol) {
+      Err++;
+      LOG_ERROR("TimeStepperTest: SundialsSplit differs from SE-RK2 ({}) by "
+                "{:.3e} > {:.3e}",
+                Label, MaxDiff, Tol);
    }
 
    return Err;
@@ -674,6 +751,26 @@ int timeStepperTest(const std::string &MeshFile = "OmegaMesh.nc") {
    setBarotropicStepper("Implicit", "ForwardBackward");
    Err += testTimeStepper("SE-RK2-BtrCN", TimeStepperType::SplitExplicitRK2,
                           ExpectedOrder, ATol);
+   setBarotropicStepper("Explicit", "SundialsForwardBackward");
+   Err +=
+       testTimeStepper("SE-RK2-BtrSundialsFB",
+                       TimeStepperType::SplitExplicitRK2, ExpectedOrder, ATol);
+   setBarotropicStepper("Predictor-Corrector", "ForwardBackward");
+
+   // SundialsSplit: the SE-RK2 steps with ARKODE forming the stages, with
+   // the Omega and SUNDIALS barotropic steppers; it must reproduce SE-RK2
+   const std::vector<std::array<std::string, 3>> SplitCases = {
+       {"BtrPC", "Predictor-Corrector", "ForwardBackward"},
+       {"BtrSundialsFB", "Explicit", "SundialsForwardBackward"},
+       {"BtrRK3", "Explicit", "RK3"},
+       {"BtrCN", "Implicit", "ForwardBackward"}};
+   for (const auto &[Label, BtrStepper, BtrMethod] : SplitCases) {
+      setBarotropicStepper(BtrStepper, BtrMethod);
+      Err +=
+          testTimeStepper("SundialsSplit-" + Label,
+                          TimeStepperType::SundialsSplit, ExpectedOrder, ATol);
+      Err += testSundialsSplitMatchesSE(Label);
+   }
    setBarotropicStepper("Predictor-Corrector", "ForwardBackward");
 
    ExpectedOrder = 2;
@@ -712,6 +809,7 @@ int timeStepperTest(const std::string &MeshFile = "OmegaMesh.nc") {
                                TimeStepperType::ForwardBackward);
    Err += testOptionalStopTime("SE-RK2", TimeStepperType::SplitExplicitRK2);
    Err += testOptionalStopTime("UnsplitRK2", TimeStepperType::UnsplitRK2);
+   Err += testOptionalStopTime("SundialsSplit", TimeStepperType::SundialsSplit);
    setSundialsMethod("RK4");
    Err += testOptionalStopTime("Sundials", TimeStepperType::Sundials);
 

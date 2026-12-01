@@ -91,7 +91,8 @@ class SplitExplicitRK2Stepper : public TimeStepper {
    /// Performs additional initialization for split-explicit scratch fields.
    void finalizeInit() override;
 
- private:
+   // The stage helpers, configuration and scratch below are shared with
+   // SundialsSplitStepper, which takes the same stages with ARKODE
    void doBaroclinicVelocityUpdate(
        OceanState *State,                      ///< [inout] model state
        const Array3DReal &TendencyTracerArray, ///< [in] tracers for tendencies

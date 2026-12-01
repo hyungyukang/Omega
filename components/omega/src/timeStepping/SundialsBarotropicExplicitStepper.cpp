@@ -78,7 +78,8 @@ SundialsBarotropicExplicitStepper::SundialsBarotropicExplicitStepper(
    Table          = ARKodeButcherTable_LoadERKByName(MethodName.c_str());
    if (!Table)
       ABORT_ERROR("{}: unknown barotropic ExplicitMethod {}; use "
-                  "ForwardBackward, RK2, RK3, RK4 or the name of a SUNDIALS "
+                  "ForwardBackward, SundialsForwardBackward, RK2, RK3, RK4 "
+                  "or the name of a SUNDIALS "
                   "explicit Butcher table",
                   Name, Cfg.ExplicitMethod);
 

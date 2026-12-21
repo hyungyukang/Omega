@@ -139,6 +139,17 @@ ErrorMeasures computeErrors(const OceanState *State) {
    return VelErrors;
 }
 
+// Sets the barotropic stepper that split-explicit time steppers created
+// afterwards read from the in-memory config. This is test-only.
+void setBarotropicStepper(const std::string &BtrTimeStepper) {
+   Config *OmegaConfig = Config::getOmegaConfig();
+   Config TimeIntConfig("TimeIntegration");
+   OmegaConfig->get(TimeIntConfig);
+   Config ModeSplitShareConfig("ModeSplitShare");
+   TimeIntConfig.get(ModeSplitShareConfig);
+   ModeSplitShareConfig.set("BtrTimeStepper", BtrTimeStepper);
+}
+
 //------------------------------------------------------------------------------
 // The initialization routine for time stepper testing
 int initTimeStepperTest(const std::string &mesh) {
@@ -404,6 +415,10 @@ int testTimeStepper(const std::string &Name, TimeStepperType Type,
           Math::log2(Errors[RefLevel].LInf / Errors[RefLevel + 1].LInf);
    }
 
+   LOG_INFO("TimeStepperTest: {} convergence rate {:.3f}, LInf errors {:.6e} "
+            "{:.6e}",
+            Name, ConvRates.back(), Errors[0].LInf, Errors[1].LInf);
+
    if (Math::abs(ConvRates.back() - ExpectedOrder) > ATol) {
       Err++;
       LOG_ERROR(
@@ -517,10 +532,31 @@ int timeStepperTest(const std::string &MeshFile = "OmegaMesh.nc") {
    Err += testTimeStepper("RungeKutta2", TimeStepperType::RungeKutta2,
                           ExpectedOrder, ATol);
 
+   // The exact solution assumes that the decay is the only tendency, and the
+   // Coriolis force is otherwise turned off with the potential-vorticity
+   // tendency. The barotropic subcycle of the split-explicit stepper applies
+   // it with FEdge regardless of that switch, so FEdge is set to zero while
+   // the split-explicit steppers are tested.
+   auto *DefMesh = HorzMesh::getDefault();
+   Array1DReal FEdgeSave("FEdgeSave", DefMesh->FEdge.extent(0));
+   deepCopy(FEdgeSave, DefMesh->FEdge);
+   deepCopy(DefMesh->FEdge, 0._Real);
+
    ExpectedOrder = 1;
    ATol          = 0.15;
    Err += testTimeStepper("SE-RK2", TimeStepperType::SplitExplicitRK2,
                           ExpectedOrder, ATol);
+
+   // Repeat the same test with the dissipative forward-backward barotropic
+   // stepper, which is second order
+   setBarotropicStepper("Dissipative-Forward-Backward");
+   ExpectedOrder = 2;
+   ATol          = 0.15;
+   Err += testTimeStepper("SE-RK2-DFB", TimeStepperType::SplitExplicitRK2,
+                          ExpectedOrder, ATol);
+   setBarotropicStepper("Predictor-Corrector");
+
+   deepCopy(DefMesh->FEdge, FEdgeSave);
 
    ExpectedOrder = 2;
    ATol          = 0.1;
@@ -532,6 +568,9 @@ int timeStepperTest(const std::string &MeshFile = "OmegaMesh.nc") {
    Err += testOptionalStopTime("ForwardBackward",
                                TimeStepperType::ForwardBackward);
    Err += testOptionalStopTime("SE-RK2", TimeStepperType::SplitExplicitRK2);
+   setBarotropicStepper("Dissipative-Forward-Backward");
+   Err += testOptionalStopTime("SE-RK2-DFB", TimeStepperType::SplitExplicitRK2);
+   setBarotropicStepper("Predictor-Corrector");
    Err += testOptionalStopTime("UnsplitRK2", TimeStepperType::UnsplitRK2);
 
    if (Err == 0) {

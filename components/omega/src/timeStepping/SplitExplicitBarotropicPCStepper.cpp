@@ -7,7 +7,6 @@
 
 #include "SplitExplicitBarotropicPCStepper.h"
 #include "AuxiliaryState.h"
-#include "Eos.h"
 #include "GlobalConstants.h"
 #include "Logging.h"
 #include "MathUtils.h"
@@ -26,37 +25,7 @@ KOKKOS_INLINE_FUNCTION Real feedbackBlend(Real Gamma, Real Old, Real New) {
    return (1._Real - Gamma) * Old + Gamma * New;
 }
 
-/// Edge value of the barotropic pressure deviation from the reference column,
-/// centered or upwinded to match the flux-thickness choice used elsewhere.
-KOKKOS_INLINE_FUNCTION Real deltaBtrPressureEdge(Real Delta0, Real Delta1,
-                                                 Real NormalBtrVelEdge,
-                                                 bool Upwind) {
-   if (!Upwind)
-      return 0.5_Real * (Delta0 + Delta1);
-   if (NormalBtrVelEdge > 0._Real)
-      return Delta0;
-   if (NormalBtrVelEdge < 0._Real)
-      return Delta1;
-   return Math::max(Delta0, Delta1);
-}
-
 } // anonymous namespace
-
-//------------------------------------------------------------------------------
-void SplitExplicitBarotropicPCStepper::transferDepthMeanSpecificVolume(
-    const Array1DReal &DepthMeanSpecificVolume) const {
-
-   if (BarotropicDecomp == Decomp::getDefault()) {
-      Scratch->DepthMeanSpecificVolume = DepthMeanSpecificVolume;
-      return;
-   }
-
-   const auto OwnedCellRange = std::make_pair(0, BarotropicDecomp->NCellsOwned);
-   deepCopy(Kokkos::subview(Scratch->DepthMeanSpecificVolume, OwnedCellRange),
-            Kokkos::subview(DepthMeanSpecificVolume, OwnedCellRange));
-   BarotropicHalo->exchangeFullArrayHalo(Scratch->DepthMeanSpecificVolume,
-                                         OnCell);
-}
 
 //------------------------------------------------------------------------------
 void SplitExplicitBarotropicPCStepper::init(const AuxiliaryState *InAuxState,
@@ -92,8 +61,6 @@ void SplitExplicitBarotropicPCStepper::doBarotropicVelocityUpdate(
 
    if (!Scratch)
       LOG_CRITICAL("Split-explicit barotropic time stepper not initialized");
-
-   Eos *EqState = Eos::getInstance();
 
    R8 StageTimeStepSeconds;
    StageTimeStep.get(StageTimeStepSeconds, TimeUnits::Seconds);
@@ -140,8 +107,6 @@ void SplitExplicitBarotropicPCStepper::doBarotropicVelocityUpdate(
    Array1DReal BaroclinicPseudoThicknessEdge =
        Scratch->BaroclinicPseudoThicknessEdge;
 
-   const Array2DReal FluxPseudoThickEdge =
-       AuxState->PseudoThicknessAux.FluxPseudoThickEdge;
    const bool UpwindFluxThickness =
        AuxState->PseudoThicknessAux.FluxThickEdgeChoice ==
        FluxThickEdgeOption::Upwind;
@@ -162,44 +127,13 @@ void SplitExplicitBarotropicPCStepper::doBarotropicVelocityUpdate(
    OMEGA_SCOPE(MinLayerEdgeBot, Scratch->MinLayerEdgeBot);
    OMEGA_SCOPE(MaxLayerEdgeTop, Scratch->MaxLayerEdgeTop);
    OMEGA_SCOPE(EdgeMask, Scratch->EdgeMask);
+   OMEGA_SCOPE(DepthMeanSpecVol, Scratch->DepthMeanSpecificVolume);
 
    // Initialize barotropic vars
    deepCopy(NormalBtrVelSubcycleCur, NormalBtrVelCur);
    deepCopy(BtrPressAnomalySubcycleCur, BtrPressAnomalyCur);
    deepCopy(NormalBtrVelNext, NormalBtrVelSubcycleCur);
    deepCopy(BtrFlux, 0._Real);
-
-   transferDepthMeanSpecificVolume(EqState->DepthMeanSpecificVolume);
-   OMEGA_SCOPE(DepthMeanSpecVol, Scratch->DepthMeanSpecificVolume);
-
-   // We can simplify the computation below if we know that barotropic
-   // and default decompositions are identical
-   bool FastPath = BarotropicDecomp == Decomp::getDefault();
-   // Compute the baroclinic pseudo thickness on edges
-   parallelForOuter(
-       "computeBtrBaroclinicPseudoThicknessEdge",
-       {FastPath ? BarotropicDecomp->NEdgesAll : BarotropicDecomp->NEdgesOwned},
-       KOKKOS_LAMBDA(I4 IEdge, const TeamMember &Team) {
-          const I4 KMin = MinLayerEdgeBot(IEdge);
-          const I4 KMax = MaxLayerEdgeTop(IEdge);
-
-          Real PseudoThicknessSum = 0._Real;
-          parallelReduceInner(
-              Team, Range{KMin, KMax},
-              INNER_LAMBDA(I4 K, Real & Sum) {
-                 Sum += FluxPseudoThickEdge(IEdge, K);
-              },
-              PseudoThicknessSum);
-
-          singleInner(
-              Team, INNER_LAMBDA() {
-                 BaroclinicPseudoThicknessEdge(IEdge) = PseudoThicknessSum;
-              });
-       });
-   if (!FastPath) {
-      BarotropicHalo->exchangeFullArrayHalo(BaroclinicPseudoThicknessEdge,
-                                            OnEdge);
-   }
 
    //-----------------------------------------------------------------------
    // Communication-avoiding barotropic subcycling:

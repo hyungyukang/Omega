@@ -7,6 +7,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "SplitExplicitBarotropicDFBStepper.h"
 #include "SplitExplicitBarotropicPCStepper.h"
 #include "SplitExplicitTypes.h"
 #include "TimeStepper.h"
@@ -34,6 +35,9 @@ class SplitExplicitRK2Stepper : public TimeStepper {
 
    Decomp *getBarotropicDecomp() const override { return BarotropicDecomp; }
    Halo *getBarotropicHalo() const override { return BarotropicHalo; }
+
+   /// Read-only access to the scratch arrays, for diagnostics and testing
+   const SplitExplicitScratch &getScratch() const { return SEScratch; }
 
    /// Advance the state by one split-explicit RK2 step.
    void doStep(OceanState *State,   ///< [inout] model state
@@ -105,6 +109,20 @@ class SplitExplicitRK2Stepper : public TimeStepper {
        I4 Iter                                 ///< [in] current outer iteration
    ) const;
 
+   /// Advances the barotropic velocity and pressure anomaly with the
+   /// configured barotropic stepper.
+   void doBarotropicVelocityUpdate(
+       OceanState *State,                 ///< [inout] model state
+       I4 CurLevel,                       ///< [in] current time level
+       I4 NextLevel,                      ///< [in] next time level
+       const TimeInterval &StageTimeStep, ///< [in] current stage time step
+       bool FinalIteration ///< [in] true on the final time-step iteration
+   ) const;
+
+   /// Transfers the Stage 1 inputs that the barotropic subcycle holds fixed
+   /// to the barotropic decomposition.
+   void prepareBarotropicInputs() const;
+
    void doThicknessTracerUpdate(
        OceanState *State,                  ///< [inout] model state
        const Array3DReal &CurTracerArray,  ///< [in] current tracers
@@ -128,6 +146,7 @@ class SplitExplicitRK2Stepper : public TimeStepper {
    SplitExplicitConfig SEConfig;
    mutable SplitExplicitScratch SEScratch;
    SplitExplicitBarotropicPCStepper BarotropicPCStepper;
+   SplitExplicitBarotropicDFBStepper BarotropicDFBStepper;
 };
 
 } // namespace OMEGA

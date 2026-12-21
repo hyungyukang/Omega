@@ -14,6 +14,8 @@
 #include "VertAdv.h"
 #include "VertMix.h"
 
+#include <utility>
+
 namespace OMEGA {
 
 // Checks if two decompositions match up to given numbers of elements
@@ -79,8 +81,7 @@ void SplitExplicitRK2Stepper::finalizeInit() {
    // weight to use for the surface pressure gradient.
    Tend->setModeSplit(CoriolisTendMode::Separate, SEConfig.SplitFactor);
 
-   if (SEConfig.BtrTimeStepper !=
-       SplitExplicitBarotropicStepperType::PredictorCorrector)
+   if (SEConfig.BtrTimeStepper == SplitExplicitBarotropicStepperType::Invalid)
       LOG_CRITICAL("Invalid split-explicit barotropic time stepper");
 
    auto *DefMachEnv = MachEnv::getDefault();
@@ -122,8 +123,14 @@ void SplitExplicitRK2Stepper::finalizeInit() {
    SplitExplicitInit::transferMeshArrays(SEScratch, Mesh, VCoord,
                                          BarotropicDecomp, BarotropicHalo);
 
-   BarotropicPCStepper.init(AuxState, &SEScratch, &SEConfig, BarotropicDecomp,
-                            BarotropicHalo);
+   if (SEConfig.BtrTimeStepper ==
+       SplitExplicitBarotropicStepperType::DissipativeForwardBackward) {
+      BarotropicDFBStepper.init(AuxState, &SEScratch, &SEConfig,
+                                BarotropicDecomp, BarotropicHalo);
+   } else {
+      BarotropicPCStepper.init(AuxState, &SEScratch, &SEConfig,
+                               BarotropicDecomp, BarotropicHalo);
+   }
 }
 
 //------------------------------------------------------------------------------
@@ -191,6 +198,110 @@ void SplitExplicitRK2Stepper::doBaroclinicVelocityUpdate(
    doBaroclinicCoriolisIteration(State, CurLevel, NextLevel, StageTimeStep);
 
    Pacer::stop("SE-RK2:stage1Bcl", 2);
+}
+
+//------------------------------------------------------------------------------
+void SplitExplicitRK2Stepper::doBarotropicVelocityUpdate(
+    OceanState *State, I4 CurLevel, I4 NextLevel,
+    const TimeInterval &StageTimeStep, bool FinalIteration) const {
+
+   Pacer::start("SE-RK2:stage2Btr", 2);
+
+   prepareBarotropicInputs();
+
+   if (SEConfig.BtrTimeStepper ==
+       SplitExplicitBarotropicStepperType::DissipativeForwardBackward) {
+      BarotropicDFBStepper.doBarotropicVelocityUpdate(State, CurLevel,
+                                                      NextLevel, StageTimeStep);
+   } else {
+      BarotropicPCStepper.doBarotropicVelocityUpdate(State, CurLevel, NextLevel,
+                                                     StageTimeStep);
+   }
+
+   // Intermediate iterations build the RK2 midpoint state. The dissipative
+   // forward-backward stepper returns the barotropic velocity at the end of
+   // the time step, so it is averaged with the current level to place it at
+   // the midpoint as well. The predictor-corrector stepper keeps the
+   // MPAS-Ocean design and passes on its 2*dt-window average. Both levels are
+   // valid in the barotropic halo, so no exchange is needed.
+   if (SEConfig.BtrTimeStepper ==
+           SplitExplicitBarotropicStepperType::DissipativeForwardBackward &&
+       !FinalIteration) {
+      Array1DReal NormalBtrVelCur =
+          State->getNormalBarotropicVelocity(CurLevel);
+      Array1DReal NormalBtrVelNext =
+          State->getNormalBarotropicVelocity(NextLevel);
+
+      parallelFor(
+          "btrVelocityMidpoint", {BarotropicDecomp->NEdgesAll},
+          KOKKOS_LAMBDA(I4 IEdge) {
+             NormalBtrVelNext(IEdge) =
+                 0.5_Real * (NormalBtrVelCur(IEdge) + NormalBtrVelNext(IEdge));
+          });
+   }
+
+   Pacer::stop("SE-RK2:stage2Btr", 2);
+}
+
+//------------------------------------------------------------------------------
+void SplitExplicitRK2Stepper::prepareBarotropicInputs() const {
+
+   Pacer::start("SE-RK2:stage2BtrInputs", 3);
+
+   const Array1DReal &DepthMeanSpecVolDef =
+       Eos::getInstance()->DepthMeanSpecificVolume;
+   const Array2DReal FluxPseudoThickEdge =
+       AuxState->PseudoThicknessAux.FluxPseudoThickEdge;
+   Array1DReal BaroclinicPseudoThicknessEdge =
+       SEScratch.BaroclinicPseudoThicknessEdge;
+
+   OMEGA_SCOPE(MinLayerEdgeBot, SEScratch.MinLayerEdgeBot);
+   OMEGA_SCOPE(MaxLayerEdgeTop, SEScratch.MaxLayerEdgeTop);
+
+   // We can simplify the computation below if we know that barotropic
+   // and default decompositions are identical
+   const bool FastPath = BarotropicDecomp == Decomp::getDefault();
+
+   // Transfer the depth-mean specific volume to the barotropic decomposition
+   if (FastPath) {
+      SEScratch.DepthMeanSpecificVolume = DepthMeanSpecVolDef;
+   } else {
+      const auto OwnedCellRange =
+          std::make_pair(0, BarotropicDecomp->NCellsOwned);
+      deepCopy(
+          Kokkos::subview(SEScratch.DepthMeanSpecificVolume, OwnedCellRange),
+          Kokkos::subview(DepthMeanSpecVolDef, OwnedCellRange));
+      BarotropicHalo->exchangeFullArrayHalo(SEScratch.DepthMeanSpecificVolume,
+                                            OnCell);
+   }
+
+   // Compute the baroclinic pseudo thickness on edges
+   parallelForOuter(
+       "computeBtrBaroclinicPseudoThicknessEdge",
+       {FastPath ? BarotropicDecomp->NEdgesAll : BarotropicDecomp->NEdgesOwned},
+       KOKKOS_LAMBDA(I4 IEdge, const TeamMember &Team) {
+          const I4 KMin = MinLayerEdgeBot(IEdge);
+          const I4 KMax = MaxLayerEdgeTop(IEdge);
+
+          Real PseudoThicknessSum = 0._Real;
+          parallelReduceInner(
+              Team, Range{KMin, KMax},
+              INNER_LAMBDA(I4 K, Real & Sum) {
+                 Sum += FluxPseudoThickEdge(IEdge, K);
+              },
+              PseudoThicknessSum);
+
+          singleInner(
+              Team, INNER_LAMBDA() {
+                 BaroclinicPseudoThicknessEdge(IEdge) = PseudoThicknessSum;
+              });
+       });
+   if (!FastPath) {
+      BarotropicHalo->exchangeFullArrayHalo(BaroclinicPseudoThicknessEdge,
+                                            OnEdge);
+   }
+
+   Pacer::stop("SE-RK2:stage2BtrInputs", 3);
 }
 
 //------------------------------------------------------------------------------
@@ -655,8 +766,8 @@ void SplitExplicitRK2Stepper::doStep(OceanState *State,
 
       if (SEConfig.SplitFactor != 0._Real) {
          // Stage 2: Barotropic velocity advance, explicitly subcycled
-         BarotropicPCStepper.doBarotropicVelocityUpdate(State, CurLevel,
-                                                        NextLevel, TimeStep);
+         doBarotropicVelocityUpdate(State, CurLevel, NextLevel, TimeStep,
+                                    FinalIteration);
       }
 
       // Compute physical total velocity and the corrected transport velocity

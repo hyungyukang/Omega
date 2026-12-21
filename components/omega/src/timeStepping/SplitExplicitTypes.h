@@ -32,10 +32,6 @@ struct SplitExplicitConfig {
    I4 NTimeStepIteration    = 2;
    I4 NBclCoriolisIteration = 2;
    bool ReinitSplitVelocity = false;
-   // Hand intermediate time-step iterations the barotropic velocity averaged
-   // between the current level and the Stage 2 result, which places it at
-   // the RK2 midpoint like the rest of their state.
-   bool BtrMidpointVelocity = false;
    Real SplitFactor         = 1._Real;
    Real BtrDissipationTheta = 0.14_Real;
 };

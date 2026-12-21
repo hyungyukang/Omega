@@ -33,7 +33,7 @@ struct SplitExplicitConfig {
    I4 NBclCoriolisIteration = 2;
    bool ReinitSplitVelocity = false;
    Real SplitFactor         = 1._Real;
-   Real BtrDissipationTheta = 0.14_Real;
+   Real BtrDissipationTheta = 0.10_Real;
 };
 
 struct SplitExplicitScratch {

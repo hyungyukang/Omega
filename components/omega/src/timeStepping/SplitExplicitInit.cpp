@@ -92,6 +92,13 @@ SplitExplicitInit::readConfigOptions(const TimeInterval &TimeStep,
                         "TimeIntegration::ModeSplitShare::BtrTimeStep not "
                         "found in Config; it is required by SplitExplicitRK2");
       SEConfig.BtrTimeStep = TimeInterval(BtrTimeStepStr);
+
+      ModeSplitShareConfig.get("BtrDissipationTheta",
+                               SEConfig.BtrDissipationTheta);
+      if (SEConfig.BtrDissipationTheta < 0._Real) {
+         ABORT_ERROR("BtrDissipationTheta must not be negative, got {}",
+                     SEConfig.BtrDissipationTheta);
+      }
    }
 
    I4 NTimeStepIteration = SEConfig.NTimeStepIteration;
@@ -140,6 +147,14 @@ SplitExplicitInit::readConfigOptions(const TimeInterval &TimeStep,
                TimeStepSeconds / SEConfig.NBtrSubcycles,
                SEConfig.NTimeStepIteration, SEConfig.NBclCoriolisIteration,
                SEConfig.BarotropicHaloWidth);
+      if (SEConfig.BtrTimeStepper ==
+          SplitExplicitBarotropicStepperType::DissipativeForwardBackward) {
+         LOG_INFO("SplitExplicitRK2: BtrTimeStepper=Dissipative-Forward-"
+                  "Backward, BtrDissipationTheta={}",
+                  SEConfig.BtrDissipationTheta);
+      } else {
+         LOG_INFO("SplitExplicitRK2: BtrTimeStepper=Predictor-Corrector");
+      }
    }
 
    return SEConfig;
@@ -152,8 +167,12 @@ SplitExplicitInit::getBtrTimeStepperFromStr(const std::string &InString) {
    if (InString == "Predictor-Corrector") {
       return SplitExplicitBarotropicStepperType::PredictorCorrector;
    }
+   if (InString == "Dissipative-Forward-Backward") {
+      return SplitExplicitBarotropicStepperType::DissipativeForwardBackward;
+   }
 
-   ABORT_ERROR("BtrTimeStepper should be 'Predictor-Corrector' but got {}",
+   ABORT_ERROR("BtrTimeStepper should be 'Predictor-Corrector' or "
+               "'Dissipative-Forward-Backward' but got {}",
                InString);
    return SplitExplicitBarotropicStepperType::Invalid;
 }
@@ -204,6 +223,9 @@ void SplitExplicitInit::allocateScratch(SplitExplicitScratch &Scratch,
    Scratch.NormalBarotropicVelocitySubcycleCor =
        Array1DReal("NormalBarotropicVelocitySubcycleCor" + Name,
                    BarotropicDecomp->NEdgesSize);
+   Scratch.NormalBarotropicVelocitySubcycleOlder =
+       Array1DReal("NormalBarotropicVelocitySubcycleOlder" + Name,
+                   BarotropicDecomp->NEdgesSize);
    Scratch.BarotropicPressureAnomalySubcycleCur =
        Array1DReal("BarotropicPressureAnomalySubcycleCur" + Name,
                    BarotropicDecomp->NCellsSize);
@@ -217,6 +239,8 @@ void SplitExplicitInit::allocateScratch(SplitExplicitScratch &Scratch,
        Array1DReal("BarotropicForcing" + Name, BarotropicDecomp->NEdgesSize);
    Scratch.BarotropicFlux =
        Array1DReal("BarotropicFlux" + Name, BarotropicDecomp->NEdgesSize);
+   Scratch.BarotropicFluxSubcycle = Array1DReal("BarotropicFluxSubcycle" + Name,
+                                                BarotropicDecomp->NEdgesSize);
    Scratch.BaroclinicPseudoThicknessEdge = Array1DReal(
        "BaroclinicPseudoThicknessEdge" + Name, BarotropicDecomp->NEdgesSize);
    Scratch.IterVelocityTend = Array2DReal(
@@ -260,12 +284,14 @@ void SplitExplicitInit::allocateScratch(SplitExplicitScratch &Scratch,
    parallelFor(
        "initializeEdge1D", {BarotropicDecomp->NEdgesAll},
        KOKKOS_LAMBDA(I4 IEdge) {
-          Scratch.NormalBarotropicVelocitySubcycleCur(IEdge) = 0._Real;
-          Scratch.NormalBarotropicVelocitySubcyclePre(IEdge) = 0._Real;
-          Scratch.NormalBarotropicVelocitySubcycleCor(IEdge) = 0._Real;
-          Scratch.BarotropicForcing(IEdge)                   = 0._Real;
-          Scratch.BarotropicFlux(IEdge)                      = 0._Real;
-          Scratch.BaroclinicPseudoThicknessEdge(IEdge)       = 0._Real;
+          Scratch.NormalBarotropicVelocitySubcycleCur(IEdge)   = 0._Real;
+          Scratch.NormalBarotropicVelocitySubcyclePre(IEdge)   = 0._Real;
+          Scratch.NormalBarotropicVelocitySubcycleCor(IEdge)   = 0._Real;
+          Scratch.NormalBarotropicVelocitySubcycleOlder(IEdge) = 0._Real;
+          Scratch.BarotropicForcing(IEdge)                     = 0._Real;
+          Scratch.BarotropicFlux(IEdge)                        = 0._Real;
+          Scratch.BarotropicFluxSubcycle(IEdge)                = 0._Real;
+          Scratch.BaroclinicPseudoThicknessEdge(IEdge)         = 0._Real;
        });
 
    deepCopy(Scratch.IterVelocityTend, 0.);

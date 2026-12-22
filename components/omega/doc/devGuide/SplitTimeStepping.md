@@ -34,10 +34,11 @@ term is included in the potential-vorticity tendency (`CoriolisTendMode::PVFlux`
 
 | File | Contents |
 | ---- | -------- |
-| `SplitExplicitTypes.h` | `SplitExplicitConfig` and `SplitExplicitScratch` |
+| `SplitExplicitTypes.h` | `SplitExplicitConfig`, `SplitExplicitScratch` and helpers shared by the barotropic steppers |
 | `SplitExplicitInit.{h,cpp}` | config reading, scratch allocation, velocity split |
-| `SplitExplicitRK2Stepper.{h,cpp}` | Stages 1 and 3, and the time-step iteration |
-| `SplitExplicitBarotropicPCStepper.{h,cpp}` | Stage 2, the barotropic subcycle |
+| `SplitExplicitRK2Stepper.{h,cpp}` | Stages 1 and 3, the Stage 2 inputs and dispatch, and the time-step iteration |
+| `SplitExplicitBarotropicPCStepper.{h,cpp}` | Stage 2, the predictor-corrector barotropic subcycle |
+| `SplitExplicitBarotropicDFBStepper.{h,cpp}` | Stage 2, the dissipative forward-backward barotropic subcycle |
 
 ## Configuration
 
@@ -47,8 +48,9 @@ in a `SplitExplicitConfig` member of the stepper.
 
 | Option | Default | Notes |
 | ------ | ------- | ----- |
-| BtrTimeStepper | Predictor-Corrector | only choice; ignored by `UnsplitRK2` |
+| BtrTimeStepper | Predictor-Corrector | or `Dissipative-Forward-Backward`; ignored by `UnsplitRK2` |
 | BtrTimeStep | none | required for `SplitExplicitRK2`, must satisfy `0 < BtrTimeStep < TimeStep` |
+| BtrDissipationTheta | 0.10 | `Dissipative-Forward-Backward` only; must not be negative |
 | BarotropicHaloWidth | Auto | must be at least `Decomp::HaloWidth`; `Auto` selects `HaloWidth` on host and for `UnsplitRK2` on device, and eight times `HaloWidth` for `SplitExplicitRK2` on device |
 | NTimeStepIteration | 2 | positive integer iterations over Stages 1-3; 1 retains only the first-order predictor |
 | NBclCoriolisIteration | 2 | must be positive if supplied; then forced to 1 for `UnsplitRK2` |
@@ -69,9 +71,12 @@ scratch arrays and initializes the barotropic substepper:
 
 ```c++
 Tend->setModeSplit(CoriolisTendMode::Separate, SEConfig.SplitFactor);
-SplitExplicitInit::allocateScratch(SEScratch, Mesh, VCoord, Name);
-BarotropicPCStepper.init(AuxState, &SEScratch, &SEConfig, Mesh, MeshHalo, VCoord);
+SplitExplicitInit::allocateScratch(SEScratch, DefDecomp, BarotropicDecomp, VCoord, Name);
+BarotropicPCStepper.init(AuxState, &SEScratch, &SEConfig, BarotropicDecomp, BarotropicHalo);
 ```
+
+With `BtrTimeStepper: Dissipative-Forward-Backward`, `BarotropicDFBStepper` is
+initialized with the same arguments instead.
 
 The first call tells the velocity tendency to leave the linear Coriolis
 acceleration out of the vorticity flux, so that Stage 1 can iterate it, and
@@ -113,7 +118,7 @@ stages `NTimeStepIteration` times:
 ```c++
 doBaroclinicVelocityUpdate(State, NextTracerArray, CurLevel, NextLevel, VelStageTime, TimeStep);
 if (SEConfig.SplitFactor != 0._Real) {
-   BarotropicPCStepper.doBarotropicVelocityUpdate(State, CurLevel, NextLevel, TimeStep);
+   doBarotropicVelocityUpdate(State, CurLevel, NextLevel, TimeStep, FinalIteration);
 }
 computeTransportVelocity(State, NextLevel);
 doThicknessTracerUpdate(State, CurTracerArray, NextTracerArray, CurLevel, NextLevel, StageTime, TimeStep, FinalIteration);
@@ -175,20 +180,75 @@ update is the plain half-step advance of the full velocity.
 
 ### Stage 2: barotropic velocity (split only)
 
+Stage 2 advances the barotropic pressure anomaly $B'$ and the barotropic
+velocity $\overline{\bf u}$ as a coupled system with the barotropic time step
+$\Delta t/M$, where $M=$ `NBtrSubcycles`. The Stage 1 barotropic forcing
+$\overline G_e$, the depth-mean specific volume $[\overline{\alpha}_i]^{*}_e$
+and the baroclinic column pseudo thickness $\sum_k[\tilde h_k^*]_e$ are held
+fixed during the subcycle, and every barotropic mass flux is formed with the
+effective pressure ${\cal P}_e$ of Eq. {eq}`split-stage2-effective-pressure`.
+The notation follows Section 3.2.3 of the
+[split time stepping design](#split-time-stepping): a hat marks a quantity that
+lives inside the subcycle.
+
+`SplitExplicitRK2` currently provides two barotropic time steppers, selected
+with `BtrTimeStepper`:
+
+| `BtrTimeStepper` | Class | Subcycle | Returned to the baroclinic mode |
+| ---------------- | ----- | -------- | ------------------------------- |
+| `Predictor-Corrector` (default) | `SplitExplicitBarotropicPCStepper` | $2M$ forward-backward predictor-corrector steps over $2\Delta t$ | time averages of $\overline{\bf u}$ and of the barotropic transport |
+| `Dissipative-Forward-Backward` | `SplitExplicitBarotropicDFBStepper` | $M$ dissipative forward-backward steps over $\Delta t$ | the endpoint $\overline{\bf u}$ and the mean barotropic transport |
+
+Both steppers have the same interface, `init` and
+`doBarotropicVelocityUpdate`, and both leave $B'$ at the next level to be reset
+from the pseudo thickness after Stage 3, so they differ only in how the subcycle
+is integrated and in what is passed back.
+
+`SplitExplicitRK2Stepper::doBarotropicVelocityUpdate` first calls
+`prepareBarotropicInputs`, which moves the inputs that both barotropic
+steppers hold fixed to the barotropic decomposition: the depth-mean specific
+volume from `Eos`, and the column sum of the flux pseudo thickness in
+`BaroclinicPseudoThicknessEdge`. It then calls the selected stepper. With
+the dissipative forward-backward stepper, it finally replaces the barotropic
+velocity at the next level by its average with the current level on all but
+the final iteration, so that the endpoint velocity is placed at the midpoint
+like the rest of the state those iterations construct:
+
+```c++
+NormalBtrVelNext(IEdge) = 0.5_Real * (NormalBtrVelCur(IEdge) + NormalBtrVelNext(IEdge));
+```
+
+The predictor-corrector stepper keeps the MPAS-Ocean design and passes its
+$2\Delta t$ time average, centered on the next time level, to every iteration.
+Both levels are valid in the barotropic halo at that point, so the kernel runs
+over all edges without an exchange. The transport velocity depends only on the
+barotropic transport and the baroclinic velocity, so the averaging does not
+change mass or tracer transport within an iteration.
+
+#### Predictor-corrector stepper
+
 `SplitExplicitBarotropicPCStepper::doBarotropicVelocityUpdate` integrates the
-barotropic mode with a forward-backward predictor-corrector scheme, subcycled
-over `2*NBtrSubcycles` steps of `TimeStep/NBtrSubcycles`, with the Stage 1
-barotropic forcing held fixed. Each subcycle applies a velocity predictor, a
-pressure predictor, a velocity corrector and a pressure corrector, blended with
-the feedback weights `Gamma1 = 0.5333`, `Gamma2 = 0.5333` and `Gamma3 = 1.0`,
-and then rotates the `Cur`/`Cor` scratch buffers. The corrector velocity and
-flux are accumulated, so `NormalBarotropicVelocity` at the next level ends up
-holding the subcycle mean rather than an instantaneous value, and
+barotropic mode with the forward-backward predictor-corrector scheme of
+Section 3.2.3.1 of the design, Eqs. {eq}`split-stage2-u-predictor`–{eq}`split-stage2-barotropic-flux-average`,
+subcycled over `2*NBtrSubcycles` steps of `TimeStep/NBtrSubcycles`, with the
+Stage 1 barotropic forcing held fixed. Each subcycle applies a velocity
+predictor, a pressure predictor, a velocity corrector and a pressure corrector,
+blended with the feedback weights `Gamma1 = 0.5333`, `Gamma2 = 0.5333` and
+`Gamma3 = 1.0`, and then rotates the `Cur`/`Cor` scratch buffers. The corrector
+velocity and flux are accumulated, so `NormalBarotropicVelocity` at the next
+level ends up holding the subcycle mean rather than an instantaneous value, and
 `BarotropicFlux` holds the mean barotropic transport used by Stage 3. The
 velocity mean includes the initial velocity and all `2*NBtrSubcycles` corrector
 velocities; the flux mean averages the `2*NBtrSubcycles` corrector fluxes. Each
 Stage 2 call restarts from the current model time level, integrating over a
 window of length `2*TimeStep`.
+
+The averaging removes barotropic waves that the baroclinic time step cannot
+resolve, but it also damps resolved external gravity waves. Because every call
+restarts from the averaged state of the previous one, a wave of frequency
+$\omega$ loses a fraction of about $(\omega\Delta t)^2/3$ of its amplitude per
+time step. The loss depends on $\Delta t$ and hardly on the barotropic time
+step.
 
 To avoid halo exchanges between predictor and corrector kernels, the two `Cur`
 buffers are exchanged at the top of a subcycle when their valid halo layers
@@ -196,6 +256,46 @@ are insufficient. Each subcycle consumes two halo layers, so a wider
 barotropic halo allows multiple subcycles between exchanges. The loop ranges
 use `NEdgesHaloH`/`NCellsHaloH`, and a barotropic halo width of at least 3 is
 required.
+
+(omega-dev-split-dfb-stepper)=
+#### Dissipative forward-backward stepper
+
+`SplitExplicitBarotropicDFBStepper::doBarotropicVelocityUpdate` implements the
+dissipative forward-backward scheme of Section 3.2.3.2 of the
+[split time stepping design](#split-time-stepping),
+Eqs. {eq}`split-stage2-dfb-initialization`–{eq}`split-stage2-dfb-backward-start`,
+after [Demange et al. (2019)](https://doi.org/10.1016/j.jcp.2019.108875) as
+used in FESOM2. It integrates `NBtrSubcycles` substeps of
+`TimeStep/NBtrSubcycles` from $t^n$ to $t^{n+1}$, with no time filter, and
+`BtrDissipationTheta` sets $\theta$ in the continuity flux. The design
+section also gives its amplification factor, stability limit and damping rate,
+and the reason for the Adams-Bashforth Coriolis term and its backward start.
+
+Each substep has two kernels:
+
+- `btrVelocityFluxUpdate` applies Eqs. {eq}`split-stage2-dfb-ab3` and
+  {eq}`split-stage2-dfb-u`, computing the Coriolis term from
+  `(23 Cur - 16 Old + 5 Older) / 12`. In the same pass it forms the flux of
+  Eq. {eq}`split-stage2-dfb-flux`, stores it in `BarotropicFluxSubcycle` and
+  adds it to `BarotropicFlux`.
+- `btrPressureUpdate` applies Eq. {eq}`split-stage2-dfb-b` with the divergence
+  of the stored flux.
+
+The velocity buffers then rotate `Older <- Old <- Cur <- New`. Before the
+first substep, `btrVelocityBackwardStart` fills `Old` and `Older` from
+Eq. {eq}`split-stage2-dfb-backward-start`; no history is carried between time
+steps, so restarts need no new fields. After the last substep,
+`BarotropicFlux` is divided by `NBtrSubcycles` to give the mean flux of
+Eq. {eq}`split-stage2-dfb-flux-average`, which is exactly the flux that
+advanced the pressure anomaly, and the endpoint velocity is returned in
+`NormalBarotropicVelocity`. The endpoint pressure anomaly is copied to
+`BarotropicPressureAnomalySubcycleCur` for diagnostics. The midpoint average of
+Eq. {eq}`split-stage2-dfb-midpoint` is applied afterwards by
+`SplitExplicitRK2Stepper::doBarotropicVelocityUpdate`, as described above.
+
+Each substep consumes one halo layer and the backward start one more, so a
+barotropic halo width of at least 2 is required, and `Older`, `Old`, `Cur` and
+the pressure anomaly are exchanged every `HaloWidth - 1` substeps.
 
 ### Transport velocity
 
@@ -262,10 +362,12 @@ const.
 
 | Array | Location | Purpose |
 | ----- | -------- | ------- |
-| NormalBarotropicVelocitySubcycle{Cur,Pre,Cor} | edge | subcycle state, predictor and corrector |
+| NormalBarotropicVelocitySubcycle{Cur,Pre,Cor} | edge | subcycle state, predictor and corrector; for the dissipative forward-backward stepper, the start and end of a substep (`Cur`, `Cor`) and the previous substep (`Pre`) |
+| NormalBarotropicVelocitySubcycleOlder | edge | velocity two substeps back, dissipative forward-backward only |
 | BarotropicPressureAnomalySubcycle{Cur,Pre,Cor} | cell | subcycle state, predictor and corrector |
 | BarotropicForcing | edge | column-mean forcing passed from Stage 1 to Stage 2 |
 | BarotropicFlux | edge | subcycle-mean barotropic transport |
+| BarotropicFluxSubcycle | edge | transport of one substep, dissipative forward-backward only |
 | BaroclinicPseudoThicknessEdge | edge | column sum of the flux pseudo-thickness |
 | IterVelocityTend | edge, layer | base plus Coriolis tendency of the current iteration |
 | TransportVelocityAdd | edge, layer | transport velocity correction for Stage 3 |
@@ -275,8 +377,18 @@ const.
 Both types are exercised by `TimeStepperTest`, which measures the convergence
 rate against an exact exponentially decaying velocity solution with fixed
 thickness. `UnsplitRK2` is checked for second order; `SplitExplicitRK2` is
-currently checked for first order in that test configuration. This test
-expectation does not establish second-order accuracy of the full split scheme
-or isolate the source of its error. The test also exercises both types without
-a stop time/end alarm and checks that the step count increments across calls to
-`doStep`.
+checked for first order with its default options, and for second order with
+the dissipative forward-backward stepper, which places the barotropic velocity
+at the midpoint on intermediate iterations. The latter run sets the
+Coriolis parameter to zero, since the barotropic subcycle applies the Coriolis
+acceleration even with the potential-vorticity tendency disabled. The test
+also exercises the types without a stop time/end alarm and checks that the
+step count increments across calls to `doStep`.
+
+`testDFBConsistency` runs the dissipative forward-backward stepper with
+pseudo-thickness and tracer transport from a column-thickness bump, with
+centered flux thickness. After every step it checks on owned cells that the
+endpoint pressure anomaly satisfies the summed continuity equation with
+`BarotropicFlux` and equals the anomaly reset from the column mass, and that
+global mass and a constant tracer are conserved. It reads the endpoint through
+`SplitExplicitRK2Stepper::getScratch`.

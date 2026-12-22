@@ -562,11 +562,17 @@ only the working baroclinic-velocity halo.
 
 #### 3.2.3 Stage 2: Barotropic velocity advance, explicitly subcycled
 
-This stage advances $B'$ and $\overline{\bf {u}}$ as a coupled system through $2M$
-predictor-corrector subcycle steps, where $M=\text{NBtrSubcycles}$ and
-$\Delta t_{\mathrm{bt}}=\Delta t/M$. As in the MPAS-Ocean algorithm, the
-subcycle steps span an extended $2\Delta t$ barotropic averaging window. For
-`UnsplitRK2`, this stage is skipped, $\overline u=0$, and $u=u'$.
+This stage advances $B'$ and $\overline{\bf {u}}$ as a coupled system with the
+barotropic time step $\Delta t_{\mathrm{bt}}=\Delta t/M$, where
+$M=\text{NBtrSubcycles}$. Omega currently provides two barotropic time
+steppers, selected with `BtrTimeStepper`: the forward-backward
+predictor-corrector stepper of Section 3.2.3.1 (`Predictor-Corrector`, the
+default), and the dissipative forward-backward stepper of Section 3.2.3.2
+(`Dissipative-Forward-Backward`). They share the discrete equations, the fixed
+inputs and the effective pressure described in the rest of this section, and
+differ in how the subcycle is integrated and in what is passed back to the
+baroclinic mode. For `UnsplitRK2`, this stage is skipped, $\overline u=0$, and
+$u=u'$.
 
 The discrete barotropic continuity equation is
 
@@ -597,16 +603,13 @@ Throughout this section a hat marks a quantity that lives inside the barotropic
 subcycle and is updated on every subcycle step, as distinct from the unhatted
 outer-iteration quantities carried by Stages 1 and 3.
 
-At the start of an outer iteration, initialize the subcycle variables and
-accumulators:
+At the start of an outer iteration, both steppers initialize the subcycle
+variables:
 
 $$
 \hat{\overline{{\bf u}}}^{n}_e = \overline{{\bf u}}^{n}_e,
 \qquad
-\hat{B}^{\prime n}_i = B_i^{\prime n},
-\qquad
-\overline{{\bf u}}_e^{\mathrm{sum}}=\overline{{\bf u}}_e^n,
-\qquad F_e^{\mathrm{sum}}=0.
+\hat{B}^{\prime n}_i = B_i^{\prime n}.
 $$ (split-stage2-initialization)
 
 The barotropic mass flux is not formed directly from
@@ -623,12 +626,14 @@ $$ (split-stage2-effective-pressure)
 ${\cal P}_e$ is written as a function of ${\cal B}'$ because it is evaluated
 more than once per subcycle step with different arguments. ${\cal B}'$ is a placeholder
 for whichever barotropic pressure anomaly is passed in; it is not a stored field
-of its own. The $B'$ predictor, the $B'$ corrector, and the transport
-accumulation each form a barotropic mass flux, so each evaluates ${\cal P}_e$,
+of its own. In the predictor-corrector stepper, the $B'$ predictor, the $B'$
+corrector, and the transport accumulation each form a barotropic mass flux, so
+each evaluates ${\cal P}_e$,
 passing a different combination of the three subcycle work arrays, `Cur`, `Pre`,
 and `Cor`, which hold the anomaly at the start of the step, the predictor
 output, and the corrector output; the combinations are written out in the
-equations below.
+equations of Section 3.2.3.1. The dissipative forward-backward stepper forms
+one flux per substep and evaluates ${\cal P}_e$ once.
 
 Only the bracketed difference in Eq. {eq}`split-stage2-effective-pressure`
 depends on ${\cal B}'$. The column sum $\sum_k[\tilde h_k^*]_e$ is identical in
@@ -636,7 +641,7 @@ all three evaluations: it is the flux pseudo thickness on edges produced by the
 pseudo-thickness auxiliary state, so it already carries the configured centered
 or upwind edge reconstruction, summed over the column. It is diagnosed once from
 the provisional state before the subcycle loop begins and is held fixed for all
-$2M$ subcycles. The barotropic fluxes formed with ${\cal P}_e$ do not update the
+subcycle steps. The barotropic fluxes formed with ${\cal P}_e$ do not update the
 pseudo thickness, so the column sum does not change as the subcycles proceed.
 
 The reference $B'^{*}$ is the provisional barotropic pressure anomaly at the
@@ -649,7 +654,8 @@ ${\cal P}_e$ measures the departure of the subcycled anomaly from the baroclinic
 column mass. This is what enforces the [Hallberg and Adcroft (2009)](https://adcroft.github.io/assets/pdf/hallberg_adcroft_OM_2009.pdf) consistency
 described in Section 3.2.4. Note that $B'^{*}$ is unhatted and so is an
 outer-iteration quantity, whereas the hatted $\hat B^{\prime *}$ appearing in the
-predictor-corrector equations below is the subcycle predictor output.
+predictor-corrector equations of Section 3.2.3.1 is the subcycle predictor
+output.
 
 The edge value of the anomaly correction uses the same centered or upwind choice
 selected for pseudo-thickness fluxes. With the upwind choice the upwind
@@ -660,9 +666,17 @@ The depth-mean specific volume $[\overline{\alpha}_i]_e$ is
 `Eos::DepthMeanSpecificVolume` averaged to the edge. It is computed from the
 working state during Stage 1 and is not updated during subcycling.
 
-`Predictor-Corrector` is the only barotropic time stepper currently implemented, so
-the subcycle steps below are specific to it. Section 4.2.3 gives the interface an
-alternative barotropic stepper would implement.
+##### 3.2.3.1 Forward-backward predictor-corrector stepper
+
+The predictor-corrector stepper advances the coupled system through $2M$
+subcycle steps of $\Delta t/M$. As in the MPAS-Ocean algorithm, the subcycle
+steps span an extended $2\Delta t$ barotropic averaging window. At the start of
+an outer iteration, it initializes the accumulators
+
+$$
+\overline{{\bf u}}_e^{\mathrm{sum}}=\overline{{\bf u}}_e^n,
+\qquad F_e^{\mathrm{sum}}=0.
+$$ (split-stage2-pc-initialization)
 
 For each predictor-corrector subcycle step $m=0,\ldots,2M-1$, apply the updates
 below. Both velocity updates are multiplied by the edge mask of the top active
@@ -814,6 +828,185 @@ ${\cal P}_e$ with $(1-\gamma_2)\hat B^{\prime n+m/M}
 +\gamma_2\hat B^{\prime\mathrm{cor}}$, which differs from the pressure used in
 the $B'$ corrector flux above, where the second term is the predictor anomaly.
 Both accumulations run over owned edges only.
+
+The time average of Eq. {eq}`split-stage2-barotropic-velocity-average` is
+centered on $t^{n+1}$, and it is passed to every outer iteration: it serves as
+$\overline{\bf u}$ of the midpoint state constructed by a non-final outer
+iteration as well as $\overline{\bf u}^{n+1}$ on the final one, as in
+MPAS-Ocean. The averaging removes barotropic waves that the baroclinic time
+step cannot resolve, but it also damps resolved external gravity waves.
+Because every call restarts from the averaged state of the previous one, a
+wave of frequency $\omega$ loses a fraction of about $(\omega\Delta t)^2/3$ of
+its amplitude per time step, nearly independent of $\Delta t_{\mathrm{bt}}$.
+
+##### 3.2.3.2 Dissipative forward-backward stepper
+
+The dissipative forward-backward stepper follows
+[Demange et al. (2019)](https://doi.org/10.1016/j.jcp.2019.108875), as used in
+FESOM2 by [Banerjee et al. (2024)](https://doi.org/10.5194/gmd-17-7051-2024).
+It integrates $M$ substeps of $\Delta t/M$ from $t^n$ to $t^{n+1}$, so each
+outer iteration covers one $\Delta t$ with no time filter. A parameter
+$\theta=$ `BtrDissipationTheta` in the continuity equation damps fast gravity
+waves selectively, and each substep needs one velocity update and one pressure
+update.
+
+At the start of an outer iteration, the subcycle variables are initialized by
+Eq. {eq}`split-stage2-initialization` and the flux accumulator by
+
+$$
+F_e^{\mathrm{sum}}=0.
+$$ (split-stage2-dfb-initialization)
+
+For each substep $m=0,\ldots,M-1$, apply the updates below. The velocity
+update is multiplied by the edge mask of the top active layer, and edges with
+no active layers are set to zero.
+
+**Coriolis velocity:** the third-order Adams-Bashforth extrapolation
+
+$$
+[\tilde{\overline{{\bf u}}}_e]^{n+m/M}
+=
+\frac{1}{12}
+\left(
+23[\hat{\overline{{\bf u}}}_e]^{n+m/M}
+-16[\hat{\overline{{\bf u}}}_e]^{n+(m-1)/M}
++5[\hat{\overline{{\bf u}}}_e]^{n+(m-2)/M}
+\right).
+$$ (split-stage2-dfb-ab3)
+
+**$\overline{\bf {u}}$ update:**
+
+$$
+[\hat{\overline{{\bf u}}}_e]^{n+(m+1)/M}
+=
+[\hat{\overline{{\bf u}}}_e]^{n+m/M}
++
+\frac{\Delta t}{M}
+\left(
+-f_e[\tilde{\overline{{\bf u}}}_e^{\perp}]^{n+m/M}
+-[\overline{\alpha}_i]^{*}_e[\nabla \hat{B}_i']^{n+m/M}_e
++ \overline{G}_e
+\right).
+$$ (split-stage2-dfb-u)
+
+**$B'$ update:**
+
+$$
+[F_e]^{m+1}
+=
+{\cal P}_e\left([\hat{B}_i']^{n+m/M}\right)
+\left(
+(1+\theta)[\hat{\overline{{\bf u}}}_e]^{n+(m+1)/M}
+-\theta[\hat{\overline{{\bf u}}}_e]^{n+m/M}
+\right),
+$$ (split-stage2-dfb-flux)
+
+and
+
+$$
+[\hat{B}_i']^{n+(m+1)/M}
+=
+[\hat{B}_i']^{n+m/M}
++
+\frac{\Delta t}{M}
+[-\nabla \cdot [F_e]^{m+1}]_i.
+$$ (split-stage2-dfb-b)
+
+Momentum is forward in $B'$, and continuity is backward in the velocity. The
+flux of each substep is computed once, used by the $B'$ update and accumulated,
+
+$$
+F_e^{\mathrm{sum}}
+=
+\sum_{m=0}^{M-1}
+[F_e]^{m+1},
+\qquad
+\overline{F}_e^{\text{bt}}
+=
+\frac{1}{M}F_e^{\mathrm{sum}},
+$$ (split-stage2-dfb-flux-average)
+
+so the mean flux is exactly the flux that advanced the pressure anomaly:
+
+$$
+[\hat{B}_i']^{n+1}
+=
+B_i^{\prime n}
+-
+\Delta t\,[\nabla \cdot \overline{F}_e^{\text{bt}}]_i
+$$ (split-stage2-dfb-integrated-continuity)
+
+to round-off. $\overline{F}_e^{\text{bt}}$ is used by the transport-velocity
+correction exactly as for the predictor-corrector stepper. With centered flux
+thickness, no submesoscale transport and no surface mass flux, the reset
+$\rho_0g(\tilde H^{n+1}-b)$ of
+Eq. {eq}`split-final-barotropic-pressure-anomaly` then equals
+$[\hat{B}_i']^{n+1}$ in every cell; otherwise the reset absorbs the difference.
+
+The stepper returns the endpoint velocity
+$[\hat{\overline{{\bf u}}}_e]^{n+1}$ rather than a time average. On the final
+outer iteration it is $\overline{\bf u}^{n+1}$. A non-final outer iteration
+constructs a midpoint state, so there the endpoint is averaged with the
+current level,
+
+$$
+\overline{{\bf u}}^{*}_e
+=
+\frac{1}{2}
+\left(
+\overline{{\bf u}}^{n}_e
++
+[\hat{\overline{{\bf u}}}_e]^{n+1}
+\right),
+$$ (split-stage2-dfb-midpoint)
+
+which places $\overline{\bf u}$ at $t^{n+1/2}$ like the baroclinic velocity,
+pseudo thickness and tracers of that state. The average does not change mass
+or tracer transport, which follow $\overline{F}_e^{\text{bt}}$.
+
+**Dissipation.** For the linear non-rotating system, with
+$\mu=c\hat k\Delta t/M$ for a wave of speed $c$ and wavenumber $\hat k$, the
+amplification factor $\lambda$ of a substep satisfies
+
+$$
+\lambda^2-\left[2-(1+\theta)\mu^2\right]\lambda+1-\theta\mu^2=0.
+$$ (split-stage2-dfb-amplification)
+
+While the roots are complex, $|\lambda|^2=1-\theta\mu^2$, and the scheme is
+stable for $\mu<2/\sqrt{1+2\theta}$. $\theta$ multiplies the velocity increment
+only, so it damps time-dependent divergent motion and leaves steady flow alone.
+A resolved wave of frequency $\omega$ loses a fraction of about
+$\theta\omega^2\Delta t^2/(2M)$ of its amplitude per time step, that is,
+$\theta\omega^2(\Delta t/M)/2$ per unit time, which depends on $\theta$ and the
+barotropic time step but not on $\Delta t$. The default $\theta=0.10$ is the
+best balance between damping and stability found in a range of Omega tests. In
+those tests, this stepper damped barotropic waves much less than the
+predictor-corrector stepper, whose damping grows with $\Delta t$, and stayed
+closer to a fourth-order Runge-Kutta reference solution with a small time step.
+In a linear two-layer analysis of the complete split step, $\theta=0$ was
+unstable and $\theta=0.07$ to $0.28$ were stable up to the limit above.
+
+**Coriolis.** With one velocity update per substep, a Coriolis term using
+$[\hat{\overline{{\bf u}}}_e]^{n+m/M}$ alone grows inertial oscillations by
+$(f\Delta t/M)^2/2$ per substep. The extrapolation of
+Eq. {eq}`split-stage2-dfb-ab3` damps them for $|f\Delta t/M|<0.72$. Its history
+is started in every outer iteration by one backward substep,
+
+$$
+[\hat{\overline{{\bf u}}}_e]^{n-1/M}
+=
+\hat{\overline{{\bf u}}}^{n}_e-\frac{\Delta t}{M}{\cal R}^n_e,
+\qquad
+[\hat{\overline{{\bf u}}}_e]^{n-2/M}
+=
+\hat{\overline{{\bf u}}}^{n}_e-2\frac{\Delta t}{M}{\cal R}^n_e,
+$$ (split-stage2-dfb-backward-start)
+
+where ${\cal R}^n_e$ is the right-hand side of
+Eq. {eq}`split-stage2-dfb-u` at $m=0$ with the Coriolis term evaluated from
+$\hat{\overline{{\bf u}}}^{n}_e$. No history is carried between time steps, so
+restarts need no new fields. Barotropic viscosity and bottom drag act through
+$\overline G_e$, as for the predictor-corrector stepper.
 
 #### 3.2.4 Barotropic-baroclinic coupling and barotropic pressure consistency
 
@@ -983,6 +1176,9 @@ $$
 \overline{{\bf u}}^{*} = \overline{{\bar {\bf u}}}^{\text{bt}} \quad \text{from Stage 2},
 $$ (split-reset-barotropic-velocity)
 
+where the dissipative forward-backward stepper supplies the midpoint average of
+Eq. {eq}`split-stage2-dfb-midpoint` instead of a time average, and
+
 $$
 {\bf u}^{*} = \overline{{\bf u}}^{*} + u^{\prime *},
 $$ (split-reset-full-velocity)
@@ -1015,6 +1211,9 @@ $$ (split-final-baroclinic-velocity)
 $$
 \overline{{\bf u}}^{n+1} = \overline{{\bar {\bf u}}}^{\text{bt}} \quad \text{from Stage 2},
 $$ (split-final-barotropic-velocity)
+
+or the endpoint velocity $[\hat{\overline{{\bf u}}}_e]^{n+1}$ for the
+dissipative forward-backward stepper, and
 
 $$
 {\bf u}^{n+1}
